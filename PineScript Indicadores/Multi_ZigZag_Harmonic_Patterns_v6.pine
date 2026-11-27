@@ -1,0 +1,660 @@
+// This source code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// Based on 'Multi Level ZigZag Harmonic Patterns' (© HeWhoMustNotBeNamed) + Multi_ZigZag_Harmonic_Patterns_v2
+// v3: combined zigzag engine (independent L1 + derived L1->L2) and exhaustive XABCD / ABCD combination scanner
+//@version=6
+indicator('Multi ZigZag Harmonic Patterns v6', shorttitle='MZZ-HP v6', overlay=true, max_bars_back=1000, max_lines_count=500, max_labels_count=500, max_polylines_count=100)
+
+// ═════════════════════════════ INPUTS ═════════════════════════════
+G_SRC = 'Source'
+useAlternativeSource = input.bool(false, 'Use alternative source', group=G_SRC, inline='src')
+source = input.source(close, '', group=G_SRC, inline='src')
+
+G_ZZ = 'ZigZag configurations  (L1 = primary length | L2 = derived level from L1, 0 = off)'
+en1 = input.bool(false, 'ZZ1', group=G_ZZ, inline='z1')
+l1_1 = input.int(5, 'L1', minval=2, group=G_ZZ, inline='z1')
+l2_1 = input.int(2, 'L2', minval=0, group=G_ZZ, inline='z1')
+c_1 = input.color(color.rgb(66, 165, 245), '', group=G_ZZ, inline='z1')
+en2 = input.bool(true, 'ZZ2', group=G_ZZ, inline='z2')
+l1_2 = input.int(10, 'L1', minval=2, group=G_ZZ, inline='z2')
+l2_2 = input.int(2, 'L2', minval=0, group=G_ZZ, inline='z2')
+c_2 = input.color(color.rgb(153, 204, 102), '', group=G_ZZ, inline='z2')
+en3 = input.bool(true, 'ZZ3', group=G_ZZ, inline='z3')
+l1_3 = input.int(15, 'L1', minval=2, group=G_ZZ, inline='z3')
+l2_3 = input.int(2, 'L2', minval=0, group=G_ZZ, inline='z3')
+c_3 = input.color(color.rgb(251, 192, 45), '', group=G_ZZ, inline='z3')
+en4 = input.bool(true, 'ZZ4', group=G_ZZ, inline='z4')
+l1_4 = input.int(25, 'L1', minval=2, group=G_ZZ, inline='z4')
+l2_4 = input.int(2, 'L2', minval=0, group=G_ZZ, inline='z4')
+c_4 = input.color(color.rgb(244, 143, 177), '', group=G_ZZ, inline='z4')
+en5 = input.bool(true, 'ZZ5', group=G_ZZ, inline='z5')
+l1_5 = input.int(5, 'L1', minval=2, group=G_ZZ, inline='z5')
+l2_5 = input.int(2, 'L2', minval=0, group=G_ZZ, inline='z5')
+c_5 = input.color(color.teal, '', group=G_ZZ, inline='z5')
+en6 = input.bool(true, 'ZZ6', group=G_ZZ, inline='z6')
+l1_6 = input.int(5, 'L1', minval=2, group=G_ZZ, inline='z6')
+l2_6 = input.int(3, 'L2', minval=0, group=G_ZZ, inline='z6')
+c_6 = input.color(color.olive, '', group=G_ZZ, inline='z6')
+en7 = input.bool(true, 'ZZ7', group=G_ZZ, inline='z7')
+l1_7 = input.int(10, 'L1', minval=2, group=G_ZZ, inline='z7')
+l2_7 = input.int(2, 'L2', minval=0, group=G_ZZ, inline='z7')
+c_7 = input.color(color.lime, '', group=G_ZZ, inline='z7')
+en8 = input.bool(true, 'ZZ8', group=G_ZZ, inline='z8')
+l1_8 = input.int(10, 'L1', minval=2, group=G_ZZ, inline='z8')
+l2_8 = input.int(4, 'L2', minval=0, group=G_ZZ, inline='z8')
+c_8 = input.color(color.fuchsia, '', group=G_ZZ, inline='z8')
+showZigzag = input.bool(false, 'Show zigzag lines', group=G_ZZ, inline='zs')
+zzWidth = input.int(1, 'Width', minval=1, maxval=4, group=G_ZZ, inline='zs')
+zzMaxPoints = input.int(50, 'Max points drawn per zigzag', minval=5, maxval=200, group=G_ZZ)
+
+G_SC = 'Scanner'
+maxDepth = input.int(14, 'MaxDepth (pivots scanned back)', minval=6, maxval=20, group=G_SC, tooltip='Combination budget per zigzag = real max of valid alternating combinations x D positions (scan is always exhaustive). Real max per D position: 6=5, 8=15, 10=35, 12=70, 14=126, 16=210, 18=330, 20=495.')
+maxPivots = input.int(50, 'Pivots stored per zigzag', minval=20, maxval=200, step=10, group=G_SC)
+errorPercent = input.int(10, 'Error %', minval=1, maxval=20, group=G_SC)
+strictRatios = input.bool(true, 'Strict: XABCD must match', group=G_SC, tooltip='On: XAB, ABC, BCD and XAD must all be inside the pattern ratios. Off: XAB and ABC must match, plus BCD or XAD.')
+requireExtremes = input.bool(true, 'Each leg must be a valid swing (no pivot outside the leg)', group=G_SC)
+waitForConfirmation = input.bool(false, 'Wait for D confirmation', group=G_SC, tooltip='Off: the pattern is drawn as soon as the latest pivot (D) completes the XABCD geometry and ratios. The drawing then stays fixed and is removed only if price reaches the stop loss. On: waits for the next opposite pivot (about 2 x L1 bars on average).')
+scanLookback = input.int(3000, 'Scan only last N bars (0 = all history)', minval=0, step=500, group=G_SC, tooltip='Patterns older than this are never kept on chart (Max patterns), so scanning the whole history only costs time.')
+dOffsets = input.int(1, 'D positions scanned (1 = only last pivot)', minval=1, maxval=5, group=G_SC, tooltip='Each extra D position multiplies the valid combinations (D at pivot 0, 2, 4...). Already drawn patterns are not duplicated.')
+stopLossPct = input.float(1.0, 'Stop loss % from D', minval=1.0, maxval=5.0, step=0.25, group=G_SC, tooltip='Dotted line beyond D. When price reaches it, the pattern is removed from the chart.')
+showFib = input.bool(true, 'Show CD Fibonacci retracement', group=G_SC)
+maxPatterns = input.int(25, 'Max patterns on chart', minval=1, maxval=40, group=G_SC)
+bullishColor = input.color(color.green, 'Bullish', group=G_SC, inline='col')
+bearishColor = input.color(color.red, 'Bearish', group=G_SC, inline='col')
+showStatTable = input.bool(true, 'Show stats table', group=G_SC)
+
+G_P1 = 'Classic patterns'
+gartleyOn = input.bool(true, 'Gartley', group=G_P1, inline='p1')
+batOn = input.bool(true, 'Bat', group=G_P1, inline='p1')
+altBatOn = input.bool(true, 'Alt Bat', group=G_P1, inline='p1')
+butterflyOn = input.bool(true, 'Butterfly', group=G_P1, inline='p2')
+crabOn = input.bool(true, 'Crab', group=G_P1, inline='p2')
+deepCrabOn = input.bool(true, 'Deep Crab', group=G_P1, inline='p2')
+sharkOn = input.bool(true, 'Shark', group=G_P1, inline='p3')
+cypherOn = input.bool(true, 'Cypher', group=G_P1, inline='p3')
+nenStarOn = input.bool(true, 'Nen Star', group=G_P1, inline='p3')
+G_P2 = 'Anti / alternate patterns'
+antiNenStarOn = input.bool(true, 'Anti Nen Star', group=G_P2, inline='a1')
+antiSharkOn = input.bool(true, 'Anti Shark', group=G_P2, inline='a1')
+antiCypherOn = input.bool(true, 'Anti Cypher', group=G_P2, inline='a1')
+antiCrabOn = input.bool(true, 'Anti Crab', group=G_P2, inline='a2')
+antiButterflyOn = input.bool(true, 'Anti Butterfly', group=G_P2, inline='a2')
+antiBatOn = input.bool(true, 'Anti Bat', group=G_P2, inline='a2')
+antiGartleyOn = input.bool(true, 'Anti Gartley', group=G_P2, inline='a3')
+navarroOn = input.bool(true, 'Navarro 200', group=G_P2, inline='a3')
+G_P3 = 'Non-standard patterns'
+fiveZeroOn = input.bool(false, '5-0', group=G_P3, inline='n1')
+threeDrivesOn = input.bool(false, '3 Drives', group=G_P3, inline='n1')
+whiteSwanOn = input.bool(false, 'White Swan', group=G_P3, inline='n1')
+blackSwanOn = input.bool(false, 'Black Swan', group=G_P3, inline='n2')
+seaPonyOn = input.bool(false, 'Sea Pony', group=G_P3, inline='n2')
+leonardoOn = input.bool(false, 'Leonardo', group=G_P3, inline='n2')
+G_P4 = 'ABCD / Double'
+abcdOn = input.bool(true, 'ABCD', group=G_P4, inline='b1')
+abEqCdOn = input.bool(true, 'AB=CD', group=G_P4, inline='b1')
+abcdExtOn = input.bool(true, 'ABCD Ext', group=G_P4, inline='b1')
+doubleOn = input.bool(true, 'Double Top/Bottom', group=G_P4, inline='b1')
+
+err_min = (100 - errorPercent) / 100.0
+err_max = (100 + errorPercent) / 100.0
+
+// ═════════════════════════════ TYPES & GLOBALS ═════════════════════════════
+type ZZ
+    array<float> pv
+    array<int> br
+    array<int> dr
+    int lastDir = 0
+    int lastScanBar = -1
+    int lastCnt = 0
+    int found = 0
+    polyline pl = na
+
+type Drawn
+    string key
+    array<polyline> polys
+    array<line> lns
+    label lbl
+    array<int> cfgs
+    string names
+    int dB
+    bool bull
+    float sl
+    array<label> lbls
+
+var array<string> pName = array.new<string>()
+var array<bool> pOn = array.new<bool>()
+var array<float> xabLo = array.new<float>()
+var array<float> xabHi = array.new<float>()
+var array<float> abcLo = array.new<float>()
+var array<float> abcHi = array.new<float>()
+var array<float> bcdLo = array.new<float>()
+var array<float> bcdHi = array.new<float>()
+var array<float> xadLo = array.new<float>()
+var array<float> xadHi = array.new<float>()
+var array<Drawn> drawn = array.new<Drawn>()
+var array<string> dead = array.new<string>()
+var array<float> fibLv = array.from(0.236, 0.382, 0.5, 0.618, 0.786, 1.0)
+
+// ═════════════════════════════ HELPERS ═════════════════════════════
+// Exact number of alternating C/B/A/X combinations for one D position inside a MaxDepth window
+f_maxCombos(int w) =>
+    int c = 0
+    for ic = 1 to w - 3 by 2
+        for ib = ic + 1 to w - 2 by 2
+            for ia = ib + 1 to w - 1 by 2
+                c += 1
+                if ia + 1 <= w - 1
+                    for ix = ia + 1 to w - 1 by 2
+                        c += 1
+    c
+
+var int perCfgBudget = f_maxCombos(maxDepth) * dOffsets
+
+f_add(string name, bool on, float a1, float a2, float b1, float b2, float c1, float c2, float d1, float d2) =>
+    pName.push(name)
+    pOn.push(on)
+    xabLo.push(a1)
+    xabHi.push(a2)
+    abcLo.push(b1)
+    abcHi.push(b2)
+    bcdLo.push(c1)
+    bcdHi.push(c2)
+    xadLo.push(d1)
+    xadHi.push(d2)
+
+f_in(float v, float lo, float hi) =>
+    (na(lo) or na(hi)) ? true : (v >= lo * err_min and v <= hi * err_max)
+
+newZZ() =>
+    ZZ.new(array.new_float(), array.new_int(), array.new_int())
+
+// ═════════════════════════════ ZIGZAG ENGINE ═════════════════════════════
+// Independent pivots (method from v2 / original L1)
+f_pivots(int len) =>
+    float hs = useAlternativeSource ? source : high
+    float ls = useAlternativeSource ? source : low
+    float ph = ta.highestbars(hs, len) == 0 ? hs : na
+    float pl = ta.lowestbars(ls, len) == 0 ? ls : na
+    [ph, pl]
+
+// Core zigzag update (shared by independent and derived levels)
+f_core(ZZ z, int dirIn, float ph, float pl, int barIdx) =>
+    bool newZG = false
+    float value = dirIn == 1 ? ph : dirIn == -1 ? pl : na
+    if not na(value)
+        bool dirChanged = dirIn != z.lastDir
+        int bar = barIdx
+        int newDir = dirIn
+        if not dirChanged and z.pv.size() >= 1
+            float pivot = z.pv.shift()
+            int pivotbar = z.br.shift()
+            int pivotdir = z.dr.shift()
+            bool useOld = value * pivotdir < pivot * pivotdir
+            value := useOld ? pivot : value
+            bar := useOld ? pivotbar : bar
+        if z.pv.size() >= 2
+            float lastPoint = z.pv.get(1)
+            newDir := dirIn * value > dirIn * lastPoint ? dirIn * 2 : dirIn
+        z.pv.unshift(value)
+        z.br.unshift(bar)
+        z.dr.unshift(newDir)
+        if z.pv.size() > maxPivots
+            z.pv.pop()
+            z.br.pop()
+            z.dr.pop()
+        newZG := true
+    if dirIn != 0
+        z.lastDir := dirIn
+    newZG
+
+f_base(ZZ z, float ph, float pl) =>
+    int d = z.lastDir
+    if not na(ph) and na(pl)
+        d := 1
+    else if not na(pl) and na(ph)
+        d := -1
+    f_core(z, d, ph, pl, bar_index)
+
+// Derived level (method from Multi Level ZigZag): L2 built on top of L1 pivots
+f_outer(ZZ inner, ZZ outer, int len2) =>
+    bool res = false
+    int n = len2 * 2
+    if inner.pv.size() >= n
+        array<float> sub = inner.pv.slice(0, n - 1)
+        float last = inner.pv.get(0)
+        int lastBar = inner.br.get(0)
+        float ph = last == sub.max() ? last : na
+        float pl = last == sub.min() ? last : na
+        int d = outer.lastDir
+        if not na(ph) and na(pl)
+            d := 1
+        else if not na(pl) and na(ph)
+            d := -1
+        res := f_core(outer, d, ph, pl, lastBar)
+    res
+
+f_update(ZZ zb, ZZ zo, float ph, float pl, int l2) =>
+    bool nb = f_base(zb, ph, pl)
+    bool no = false
+    if l2 > 0 and nb
+        no := f_outer(zb, zo, l2)
+    l2 > 0 ? no : nb
+
+f_drawZZ(ZZ z, color col) =>
+    if not na(z.pl)
+        polyline.delete(z.pl)
+    int n = math.min(z.pv.size(), zzMaxPoints)
+    if n >= 2
+        array<chart.point> pts = array.new<chart.point>()
+        for k = 0 to n - 1
+            pts.push(chart.point.from_index(z.br.get(k), z.pv.get(k)))
+        z.pl := polyline.new(pts, false, false, xloc.bar_index, col, na, line.style_solid, zzWidth)
+
+// ═════════════════════════════ DRAWING OF PATTERNS ═════════════════════════════
+f_find(string key) =>
+    int idx = -1
+    int k = 0
+    while k < drawn.size() and idx < 0
+        if drawn.get(k).key == key
+            idx := k
+        k += 1
+    idx
+
+f_lblText(string names, array<int> cfgs) =>
+    string t = ''
+    for c in cfgs
+        t := t + (t == '' ? 'ZZ' : ', ZZ') + str.tostring(c)
+    names + '\n[' + t + ']'
+
+// Same pattern found by another zigzag: add it as owner instead of drawing a duplicate (returns 2)
+f_join(int k, int cfg) =>
+    int r = 0
+    Drawn o = drawn.get(k)
+    if not o.cfgs.includes(cfg)
+        o.cfgs.push(cfg)
+        label.set_text(o.lbl, f_lblText(o.names, o.cfgs))
+        r := 2
+    r
+
+f_delete(Drawn o) =>
+    for p in o.polys
+        polyline.delete(p)
+    for l in o.lns
+        line.delete(l)
+    for l in o.lbls
+        label.delete(l)
+    label.delete(o.lbl)
+
+f_trim() =>
+    while drawn.size() > maxPatterns
+        f_delete(drawn.shift())
+
+// Removes every pattern whose stop loss was reached; its key is remembered so it is not drawn again
+f_checkSL() =>
+    int k = drawn.size() - 1
+    while k >= 0
+        Drawn o = drawn.get(k)
+        if o.bull ? low <= o.sl : high >= o.sl
+            dead.push(o.key)
+            if dead.size() > 500
+                dead.shift()
+            f_delete(o)
+            drawn.remove(k)
+        k -= 1
+
+// CD Fibonacci retracement and stop loss, both starting at D
+f_extras(array<line> ls, array<label> lbls, int cB, float c, int dB, float d, bool bull, color col) =>
+    int endB = dB + math.max(10, math.abs(dB - cB))
+    if showFib
+        for lv in fibLv
+            float pr = d + (c - d) * lv
+            ls.push(line.new(dB, pr, endB, pr, xloc=xloc.bar_index, color=color.new(col, 40), style=line.style_solid, width=1))
+            lbls.push(label.new(endB, pr, str.tostring(lv), xloc=xloc.bar_index, color=color.new(col, 100), textcolor=col, style=label.style_label_left, size=size.tiny))
+    float sl = bull ? d * (1 - stopLossPct / 100) : d * (1 + stopLossPct / 100)
+    ls.push(line.new(dB, sl, endB, sl, xloc=xloc.bar_index, color=col, style=line.style_dotted, width=1))
+    lbls.push(label.new(endB, sl, 'SL ' + str.tostring(stopLossPct) + '%', xloc=xloc.bar_index, color=color.new(col, 100), textcolor=col, style=label.style_label_left, size=size.tiny))
+    sl
+
+f_label(string txt, int dB, float d, bool bull) =>
+    color col = bull ? bullishColor : bearishColor
+    label.new(dB, d, txt, xloc=xloc.bar_index, yloc=yloc.price, color=color.new(col, 100), textcolor=col, style=bull ? label.style_label_up : label.style_label_down, size=size.small)
+
+f_drawX(int cfg, string names, int xB, float x, int aB, float a, int bB, float b, int cB, float c, int dB, float d) =>
+    string key = 'X' + str.tostring(xB) + '-' + str.tostring(aB) + '-' + str.tostring(bB) + '-' + str.tostring(cB)
+    int r = 0
+    int k = f_find(key)
+    if k >= 0
+        r := f_join(k, cfg)
+    else if not dead.includes(key)
+        bool bull = d < c
+        color col = bull ? bullishColor : bearishColor
+        array<chart.point> t1 = array.new<chart.point>()
+        t1.push(chart.point.from_index(xB, x))
+        t1.push(chart.point.from_index(aB, a))
+        t1.push(chart.point.from_index(bB, b))
+        array<chart.point> t2 = array.new<chart.point>()
+        t2.push(chart.point.from_index(bB, b))
+        t2.push(chart.point.from_index(cB, c))
+        t2.push(chart.point.from_index(dB, d))
+        array<polyline> ps = array.new<polyline>()
+        ps.push(polyline.new(t1, false, true, xloc.bar_index, col, na, line.style_solid, 1))
+        ps.push(polyline.new(t2, false, true, xloc.bar_index, col, na, line.style_solid, 1))
+        array<line> ls = array.new<line>()
+        ls.push(line.new(aB, a, cB, c, xloc=xloc.bar_index, color=col, style=line.style_dotted, width=1))
+        ls.push(line.new(xB, x, dB, d, xloc=xloc.bar_index, color=col, style=line.style_dotted, width=1))
+        array<label> lb = array.new<label>()
+        float sl = f_extras(ls, lb, cB, c, dB, d, bull, col)
+        drawn.push(Drawn.new(key, ps, ls, f_label(f_lblText(names, array.from(cfg)), dB, d, bull), array.from(cfg), names, dB, bull, sl, lb))
+        f_trim()
+        r := 1
+    r
+
+f_drawABCD(int cfg, string names, int aB, float a, int bB, float b, int cB, float c, int dB, float d) =>
+    string key = 'A' + str.tostring(aB) + '-' + str.tostring(bB) + '-' + str.tostring(cB)
+    int r = 0
+    int k = f_find(key)
+    if k >= 0
+        r := f_join(k, cfg)
+    else if not dead.includes(key)
+        bool bull = d < c
+        color col = bull ? bullishColor : bearishColor
+        array<chart.point> pts = array.new<chart.point>()
+        pts.push(chart.point.from_index(aB, a))
+        pts.push(chart.point.from_index(bB, b))
+        pts.push(chart.point.from_index(cB, c))
+        pts.push(chart.point.from_index(dB, d))
+        array<polyline> ps = array.new<polyline>()
+        ps.push(polyline.new(pts, false, false, xloc.bar_index, col, na, line.style_solid, 1))
+        array<line> ls = array.new<line>()
+        ls.push(line.new(bB, b, dB, d, xloc=xloc.bar_index, color=col, style=line.style_dotted, width=1))
+        array<label> lb = array.new<label>()
+        float sl = f_extras(ls, lb, cB, c, dB, d, bull, col)
+        drawn.push(Drawn.new(key, ps, ls, f_label(f_lblText(names, array.from(cfg)), dB, d, bull), array.from(cfg), names, dB, bull, sl, lb))
+        f_trim()
+        r := 1
+    r
+
+// ═════════════════════════════ PATTERN EVALUATION ═════════════════════════════
+f_evalX(ZZ z, int cfg, int ix, int ia, int ib, int ic, int id) =>
+    float x = z.pv.get(ix)
+    float a = z.pv.get(ia)
+    float b = z.pv.get(ib)
+    float c = z.pv.get(ic)
+    float d = z.pv.get(id)
+    float xa = math.abs(x - a)
+    float ab = math.abs(a - b)
+    float bc = math.abs(b - c)
+    string names = ''
+    int r = 0
+    if xa > 0 and ab > 0 and bc > 0
+        float xab = ab / xa
+        float abc = bc / ab
+        float bcd = math.abs(d - c) / bc
+        float xad = math.abs(d - a) / xa
+        int np = pName.size()
+        if np > 0
+            for k = 0 to np - 1
+                if pOn.get(k)
+                    if f_in(xab, xabLo.get(k), xabHi.get(k))
+                        if f_in(abc, abcLo.get(k), abcHi.get(k))
+                            bool okBcd = f_in(bcd, bcdLo.get(k), bcdHi.get(k))
+                            bool okXad = f_in(xad, xadLo.get(k), xadHi.get(k))
+                            bool hasBoth = not na(bcdLo.get(k)) and not na(xadLo.get(k))
+                            bool okTail = (strictRatios or not hasBoth) ? (okBcd and okXad) : (okBcd or okXad)
+                            if okTail
+                                names := names + (names == '' ? '' : '\n') + pName.get(k)
+        if threeDrivesOn and ix + 1 < z.pv.size()
+            float y = z.pv.get(ix + 1)
+            float yx = math.abs(y - x)
+            if yx > 0
+                float yxa = xa / yx
+                if f_in(yxa, 0.618, 0.618) and f_in(xab, 1.27, 1.618) and f_in(abc, 0.618, 0.618) and f_in(bcd, 1.27, 1.618)
+                    names := names + (names == '' ? '' : '\n') + '3 Drives'
+    if names != ''
+        r := f_drawX(cfg, names, z.br.get(ix), x, z.br.get(ia), a, z.br.get(ib), b, z.br.get(ic), c, z.br.get(id), d)
+    [r, names]
+
+f_evalABCD(ZZ z, int cfg, int ia, int ib, int ic, int id, bool adjacent) =>
+    float a = z.pv.get(ia)
+    float b = z.pv.get(ib)
+    float c = z.pv.get(ic)
+    float d = z.pv.get(id)
+    int aB = z.br.get(ia)
+    int bB = z.br.get(ib)
+    int cB = z.br.get(ic)
+    int dB = z.br.get(id)
+    float ab = math.abs(a - b)
+    float bc = math.abs(b - c)
+    float cd = math.abs(c - d)
+    string names = ''
+    int r = 0
+    if ab > 0 and bc > 0
+        float abc = bc / ab
+        float bcd = cd / bc
+        float priceR = cd / ab
+        int abT = math.abs(aB - bB)
+        int cdT = math.abs(cB - dB)
+        float timeR = abT > 0 ? float(cdT) / abT : na
+        bool dirOk = (a < b and a < c and c < b and c < d and a < d and b < d) or (a > b and a > c and c > b and c > d and a > d and b > d)
+        if abcdOn and dirOk and f_in(abc, 0.618, 0.786) and f_in(bcd, 1.272, 1.618)
+            names := names + (names == '' ? '' : '\n') + 'ABCD'
+        if abEqCdOn and dirOk and not na(timeR) and f_in(timeR, 1.0, 1.0) and f_in(priceR, 1.0, 1.0)
+            names := names + (names == '' ? '' : '\n') + 'AB=CD'
+        if abcdExtOn and dirOk and f_in(priceR, 1.272, 1.618) and f_in(abc, 0.618, 0.786)
+            names := names + (names == '' ? '' : '\n') + 'ABCD Ext'
+        if doubleOn and adjacent
+            if f_in(bcd, 1.0, 1.0)
+                names := names + (names == '' ? '' : '\n') + (d > c ? 'Double Top' : 'Double Bottom')
+    if names != ''
+        r := f_drawABCD(cfg, names, aB, a, bB, b, cB, c, dB, d)
+    [r, names]
+
+// Exhaustive combination scanner: D fixed at the latest (confirmed) pivot,
+// C, B, A, X searched over every alternating pivot inside MaxDepth, limited by the budget.
+// Leg validation (no pivot outside the leg) is incremental: interior max/min are carried
+// while the far end moves back, and the loop stops as soon as the near end stops being an extreme.
+f_scan(ZZ z, int cfg) =>
+    int st = waitForConfirmation ? 1 : 0
+    int sz = z.pv.size()
+    int n = math.min(sz, st + maxDepth + 2 * (dOffsets - 1))
+    int cnt = 0
+    int nNew = 0
+    int nJoin = 0
+    string msg = ''
+    int dBar = sz > st ? z.br.get(st) : -1
+    bool doScan = n - st >= 4 and not (waitForConfirmation and dBar == z.lastScanBar)
+    if doScan
+        z.lastScanBar := dBar
+        for off = 0 to dOffsets - 1
+            int id = st + 2 * off
+            int nn = math.min(n, id + maxDepth)
+            if id + 3 < nn
+                float dv = z.pv.get(id)
+                bool dHi = dv > z.pv.get(id + 1)
+                float mxD = -1e308
+                float mnD = 1e308
+                int ic = id + 1
+                while ic <= nn - 3 and cnt < perCfgBudget
+                    if requireExtremes and (dHi ? mxD > dv : mnD < dv)
+                        break
+                    float cv = z.pv.get(ic)
+                    if not requireExtremes or (dHi ? mnD >= cv : mxD <= cv)
+                        float mxC = -1e308
+                        float mnC = 1e308
+                        int ib = ic + 1
+                        while ib <= nn - 2 and cnt < perCfgBudget
+                            if requireExtremes and (dHi ? mnC < cv : mxC > cv)
+                                break
+                            float bv = z.pv.get(ib)
+                            if not requireExtremes or (dHi ? mxC <= bv : mnC >= bv)
+                                float mxB = -1e308
+                                float mnB = 1e308
+                                int ia = ib + 1
+                                while ia <= nn - 1 and cnt < perCfgBudget
+                                    if requireExtremes and (dHi ? mxB > bv : mnB < bv)
+                                        break
+                                    float av = z.pv.get(ia)
+                                    if not requireExtremes or (dHi ? mnB >= av : mxB <= av)
+                                        cnt += 1
+                                        [r1, s1] = f_evalABCD(z, cfg, ia, ib, ic, id, ic == id + 1 and ib == id + 2)
+                                        if r1 == 2
+                                            nJoin += 1
+                                        else if r1 > 0
+                                            nNew += r1
+                                            msg := msg + str.replace_all(s1, '\n', '/') + ' '
+                                        float mxA = -1e308
+                                        float mnA = 1e308
+                                        int ix = ia + 1
+                                        while ix <= nn - 1 and cnt < perCfgBudget
+                                            if requireExtremes and (dHi ? mnA < av : mxA > av)
+                                                break
+                                            float xv = z.pv.get(ix)
+                                            if not requireExtremes or (dHi ? mxA <= xv : mnA >= xv)
+                                                cnt += 1
+                                                [r2, s2] = f_evalX(z, cfg, ix, ia, ib, ic, id)
+                                                if r2 == 2
+                                                    nJoin += 1
+                                                else if r2 > 0
+                                                    nNew += r2
+                                                    msg := msg + str.replace_all(s2, '\n', '/') + ' '
+                                            if ix + 1 < sz
+                                                mxA := math.max(mxA, xv, z.pv.get(ix + 1))
+                                                mnA := math.min(mnA, xv, z.pv.get(ix + 1))
+                                            ix += 2
+                                    if ia + 1 < sz
+                                        mxB := math.max(mxB, av, z.pv.get(ia + 1))
+                                        mnB := math.min(mnB, av, z.pv.get(ia + 1))
+                                    ia += 2
+                            mxC := math.max(mxC, bv, z.pv.get(ib + 1))
+                            mnC := math.min(mnC, bv, z.pv.get(ib + 1))
+                            ib += 2
+                    mxD := math.max(mxD, cv, z.pv.get(ic + 1))
+                    mnD := math.min(mnD, cv, z.pv.get(ic + 1))
+                    ic += 2
+        z.lastCnt := cnt
+        z.found += nNew + nJoin
+    [cnt, nNew, msg]
+
+// ═════════════════════════════ PATTERN TABLE (ratios) ═════════════════════════════
+//                    name              on              XAB lo/hi     ABC lo/hi      BCD lo/hi      XAD lo/hi
+if barstate.isfirst
+    f_add('Gartley',        gartleyOn,       0.618, 0.618, 0.382, 0.886, 1.272, 1.618, 0.786, 0.786)
+    f_add('Bat',            batOn,           0.382, 0.500, 0.382, 0.886, 1.618, 2.618, 0.886, 0.886)
+    f_add('Alt Bat',        altBatOn,        0.300, 0.382, 0.382, 0.886, 2.000, 3.618, 1.130, 1.130)
+    f_add('Butterfly',      butterflyOn,     0.786, 0.786, 0.382, 0.886, 1.618, 2.618, 1.272, 1.618)
+    f_add('Crab',           crabOn,          0.382, 0.618, 0.382, 0.886, 2.240, 3.618, 1.618, 1.618)
+    f_add('Deep Crab',      deepCrabOn,      0.886, 0.886, 0.382, 0.886, 2.000, 3.618, 1.618, 1.618)
+    f_add('Shark',          sharkOn,         na,    na,    1.130, 1.618, 1.618, 2.240, 0.886, 1.130)
+    f_add('Cypher',         cypherOn,        0.382, 0.618, 1.130, 1.414, 1.272, 2.000, 0.786, 0.786)
+    f_add('Nen Star',       nenStarOn,       0.382, 0.618, 1.414, 2.000, 1.272, 2.000, 1.272, 1.272)
+    f_add('Anti Nen Star',  antiNenStarOn,   0.500, 0.786, 0.500, 0.786, 1.618, 2.618, 0.786, 0.786)
+    f_add('Anti Shark',     antiSharkOn,     0.446, 0.618, 0.618, 0.886, 1.618, 2.618, 1.130, 1.130)
+    f_add('Anti Cypher',    antiCypherOn,    0.500, 0.786, 0.467, 0.707, 1.618, 2.618, 1.272, 1.272)
+    f_add('Anti Crab',      antiCrabOn,      0.276, 0.446, 1.128, 2.618, 1.618, 2.618, 0.618, 0.618)
+    f_add('Anti Butterfly', antiButterflyOn, 0.382, 0.618, 1.128, 2.618, 1.272, 1.272, 0.618, 0.786)
+    f_add('Anti Bat',       antiBatOn,       0.382, 0.618, 1.128, 2.618, 2.000, 2.618, 1.128, 1.128)
+    f_add('Anti Gartley',   antiGartleyOn,   0.618, 0.786, 1.128, 2.618, 1.618, 1.618, 1.272, 1.272)
+    f_add('Navarro 200',    navarroOn,       0.382, 0.786, 0.886, 1.128, 0.886, 3.618, 0.886, 1.128)
+    f_add('5-0',            fiveZeroOn,      1.130, 1.618, 1.618, 2.240, 0.500, 0.500, na,    na)
+    f_add('White Swan',     whiteSwanOn,     1.382, 2.618, 0.236, 0.500, 1.128, 2.000, 0.238, 0.886)
+    f_add('Black Swan',     blackSwanOn,     0.382, 0.724, 2.000, 4.237, 0.500, 0.886, 1.128, 2.618)
+    f_add('Sea Pony',       seaPonyOn,       0.128, 3.618, 0.382, 0.500, 1.618, 2.618, 0.618, 3.618)
+    f_add('Leonardo',       leonardoOn,      0.500, 0.500, 0.382, 0.886, 1.128, 2.618, 0.786, 0.786)
+
+// ═════════════════════════════ ZIGZAG UPDATE (8 configurations) ═════════════════════════════
+var zb1 = newZZ()
+var zo1 = newZZ()
+var zb2 = newZZ()
+var zo2 = newZZ()
+var zb3 = newZZ()
+var zo3 = newZZ()
+var zb4 = newZZ()
+var zo4 = newZZ()
+var zb5 = newZZ()
+var zo5 = newZZ()
+var zb6 = newZZ()
+var zo6 = newZZ()
+var zb7 = newZZ()
+var zo7 = newZZ()
+var zb8 = newZZ()
+var zo8 = newZZ()
+
+[ph1, pl1] = f_pivots(l1_1)
+[ph2, pl2] = f_pivots(l1_2)
+[ph3, pl3] = f_pivots(l1_3)
+[ph4, pl4] = f_pivots(l1_4)
+[ph5, pl5] = f_pivots(l1_5)
+[ph6, pl6] = f_pivots(l1_6)
+[ph7, pl7] = f_pivots(l1_7)
+[ph8, pl8] = f_pivots(l1_8)
+
+n1 = f_update(zb1, zo1, ph1, pl1, l2_1)
+n2 = f_update(zb2, zo2, ph2, pl2, l2_2)
+n3 = f_update(zb3, zo3, ph3, pl3, l2_3)
+n4 = f_update(zb4, zo4, ph4, pl4, l2_4)
+n5 = f_update(zb5, zo5, ph5, pl5, l2_5)
+n6 = f_update(zb6, zo6, ph6, pl6, l2_6)
+n7 = f_update(zb7, zo7, ph7, pl7, l2_7)
+n8 = f_update(zb8, zo8, ph8, pl8, l2_8)
+
+var array<ZZ> eff = array.new<ZZ>()
+if barstate.isfirst
+    eff.push(l2_1 > 0 ? zo1 : zb1)
+    eff.push(l2_2 > 0 ? zo2 : zb2)
+    eff.push(l2_3 > 0 ? zo3 : zb3)
+    eff.push(l2_4 > 0 ? zo4 : zb4)
+    eff.push(l2_5 > 0 ? zo5 : zb5)
+    eff.push(l2_6 > 0 ? zo6 : zb6)
+    eff.push(l2_7 > 0 ? zo7 : zb7)
+    eff.push(l2_8 > 0 ? zo8 : zb8)
+
+array<bool> newF = array.from(n1, n2, n3, n4, n5, n6, n7, n8)
+var array<bool> enF = array.from(en1, en2, en3, en4, en5, en6, en7, en8)
+var array<color> colF = array.from(c_1, c_2, c_3, c_4, c_5, c_6, c_7, c_8)
+var array<int> l1F = array.from(l1_1, l1_2, l1_3, l1_4, l1_5, l1_6, l1_7, l1_8)
+var array<int> l2F = array.from(l2_1, l2_2, l2_3, l2_4, l2_5, l2_6, l2_7, l2_8)
+
+// ═════════════════════════════ SCAN ═════════════════════════════
+f_checkSL()
+int newPatterns = 0
+string alertMsg = ''
+bool inScanWindow = scanLookback == 0 or bar_index >= last_bar_index - scanLookback
+for i = 0 to 7
+    ZZ z = eff.get(i)
+    if showZigzag and barstate.islast and enF.get(i)
+        f_drawZZ(z, colF.get(i))
+    if inScanWindow and enF.get(i) and newF.get(i)
+        [cnt, nNew, msg] = f_scan(z, i + 1)
+        if nNew > 0
+            newPatterns += nNew
+            alertMsg := alertMsg + 'ZZ' + str.tostring(i + 1) + ': ' + msg + ' | '
+
+if newPatterns > 0 and barstate.isrealtime
+    alert('New harmonic pattern on ' + syminfo.ticker + ' -> ' + alertMsg, alert.freq_once_per_bar)
+alertcondition(newPatterns > 0, title='New harmonic pattern alert', message='New harmonic pattern detected on {{ticker}}')
+
+// ═════════════════════════════ STATS TABLE ═════════════════════════════
+var table tb = table.new(position.top_right, 7, 11, border_width=1)
+if showStatTable and barstate.islast
+    color bg = color.new(color.gray, 80)
+    color fg = chart.fg_color
+    table.cell(tb, 0, 0, 'ZZ', bgcolor=bg, text_color=fg, text_size=size.small)
+    table.cell(tb, 1, 0, 'L1', bgcolor=bg, text_color=fg, text_size=size.small)
+    table.cell(tb, 2, 0, 'L2', bgcolor=bg, text_color=fg, text_size=size.small)
+    table.cell(tb, 3, 0, 'Mode', bgcolor=bg, text_color=fg, text_size=size.small)
+    table.cell(tb, 4, 0, 'Pivots', bgcolor=bg, text_color=fg, text_size=size.small)
+    table.cell(tb, 5, 0, 'Combos (last)', bgcolor=bg, text_color=fg, text_size=size.small)
+    table.cell(tb, 6, 0, 'Patterns', bgcolor=bg, text_color=fg, text_size=size.small)
+    for i = 0 to 7
+        ZZ z = eff.get(i)
+        color rowCol = enF.get(i) ? colF.get(i) : color.gray
+        table.cell(tb, 0, i + 1, str.tostring(i + 1), bgcolor=color.new(rowCol, 60), text_color=fg, text_size=size.small)
+        table.cell(tb, 1, i + 1, str.tostring(l1F.get(i)), bgcolor=bg, text_color=fg, text_size=size.small)
+        table.cell(tb, 2, i + 1, l2F.get(i) > 0 ? str.tostring(l2F.get(i)) : '-', bgcolor=bg, text_color=fg, text_size=size.small)
+        table.cell(tb, 3, i + 1, l2F.get(i) > 0 ? 'Derived L1>L2' : 'Independent', bgcolor=bg, text_color=fg, text_size=size.small)
+        table.cell(tb, 4, i + 1, str.tostring(z.pv.size()), bgcolor=bg, text_color=fg, text_size=size.small)
+        table.cell(tb, 5, i + 1, str.tostring(z.lastCnt) + ' / ' + str.tostring(perCfgBudget), bgcolor=bg, text_color=fg, text_size=size.small)
+        table.cell(tb, 6, i + 1, str.tostring(z.found), bgcolor=bg, text_color=fg, text_size=size.small)
+    table.cell(tb, 0, 9, 'Budget (real max) = 8 x ' + str.tostring(perCfgBudget) + ' = ' + str.tostring(8 * perCfgBudget) + '  (MaxDepth ' + str.tostring(maxDepth) + ', D positions ' + str.tostring(dOffsets) + ')', bgcolor=bg, text_color=fg, text_size=size.small)
+    table.merge_cells(tb, 0, 9, 6, 9)
+    table.cell(tb, 0, 10, 'Error ' + str.tostring(errorPercent) + '% | ' + (strictRatios ? 'Strict' : 'Loose') + ' | ' + (requireExtremes ? 'Valid swings' : 'Any pivots'), bgcolor=bg, text_color=fg, text_size=size.small)
+    table.merge_cells(tb, 0, 10, 6, 10)
