@@ -6,6 +6,7 @@ maType = input.string("ZLEMA", "MA Type", options = ["ZLEMA", "ALMA", "T3 Tillso
 length = input.int(70, "Length", tooltip = "The Look-Back window for the Moving Average calculations", group = "Main Calculations")
 mult = input.float(1.2, "Band Multiplier", tooltip = "This value controls the thickness of the bands, a larger value makes the indicato less noisy", group = "Main Calculations")
 volLength = input.int(70, "Volatility Length", minval = 1, tooltip = "Velas usadas para el ATR de la volatilidad (independiente del Length de la ZLEMA)", group = "Main Calculations")
+confBars = input.int(2, "Confirmation Bars", minval = 1, tooltip = "Velas consecutivas que deben cerrar fuera de la banda para confirmar el cambio de tendencia", group = "Main Calculations")
 almaOffset = input.float(0.85, "ALMA Offset", minval = 0, maxval = 1, step = 0.05, group = "MA Settings")
 almaSigma = input.float(6, "ALMA Sigma", minval = 1, maxval = 10, step = 0.5, group = "MA Settings")
 t3Factor = input.float(0.7, "T3 Volume Factor", minval = 0, maxval = 1, step = 0.1, group = "MA Settings")
@@ -63,14 +64,19 @@ volatility = ta.highest(ta.atr(volLength), volLength*3) * mult
 
 var trend = 0
 
-// Confirmación de cambio de tendencia: dos velas consecutivas cerrando fuera de la banda
+// Confirmación de cambio de tendencia: N velas consecutivas cerrando fuera de la banda
 upBand = zlema + volatility
 dnBand = zlema - volatility
 
-if close > upBand and close[1] > upBand[1]
+var int upCount = 0
+var int dnCount = 0
+upCount := close > upBand ? upCount + 1 : 0
+dnCount := close < dnBand ? dnCount + 1 : 0
+
+if upCount >= confBars
     trend := 1
 
-if close < dnBand and close[1] < dnBand[1]
+if dnCount >= confBars
     trend := -1
 
 zlemaColor = trend == 1 ? color.new(green, 70) : color.new(red, 70)
