@@ -1,6 +1,7 @@
-//@version=5
-indicator("Zero Lag Trend Signals (MTF) [AlgoAlpha]", shorttitle="AlgoAlpha - 0️⃣Zero Lag Signals", overlay=true)
+//@version=6
+indicator("Zero Lag Trend Signals (MTF)", shorttitle="0️⃣Zero Lag Signals", overlay=true)
 
+src = input.source(close, "Source", tooltip = "Fuente de precio para la MA", group = "Main Calculations")
 maType = input.string("ZLEMA", "MA Type", options = ["ZLEMA", "ALMA", "T3 Tillson", "VIDYA", "KAMA"], group = "Main Calculations")
 length = input.int(70, "Length", tooltip = "The Look-Back window for the Moving Average calculations", group = "Main Calculations")
 mult = input.float(1.2, "Band Multiplier", tooltip = "This value controls the thickness of the bands, a larger value makes the indicato less noisy", group = "Main Calculations")
@@ -17,8 +18,6 @@ t4 = input.timeframe("240", "Time frame 4", group = "Extra Timeframes")
 t5 = input.timeframe("1D", "Time frame 5", group = "Extra Timeframes")
 green = input.color(#00ffbb, "Bullish Color", group = "Appearance")
 red = input.color(#ff1100, "Bearish Color", group = "Appearance")
-
-src = close
 
 lag = math.floor((length - 1) / 2)
 
@@ -64,10 +63,14 @@ volatility = ta.highest(ta.atr(volLength), volLength*3) * mult
 
 var trend = 0
 
-if ta.crossover(close, zlema+volatility)
+// Confirmación de cambio de tendencia: dos velas consecutivas cerrando fuera de la banda
+upBand = zlema + volatility
+dnBand = zlema - volatility
+
+if close > upBand and close[1] > upBand[1]
     trend := 1
 
-if ta.crossunder(close, zlema-volatility)
+if close < dnBand and close[1] < dnBand[1]
     trend := -1
 
 zlemaColor = trend == 1 ? color.new(green, 70) : color.new(red, 70)
