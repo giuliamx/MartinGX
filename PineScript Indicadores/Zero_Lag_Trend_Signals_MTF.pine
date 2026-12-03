@@ -71,7 +71,13 @@ if ta.crossunder(close, zlema-volatility)
     trend := -1
 
 zlemaColor = trend == 1 ? color.new(green, 70) : color.new(red, 70)
-m = plot(zlema, title="Zero Lag Basis", linewidth=2, color=zlemaColor)
+// Pine no permite títulos dinámicos en plot(): se dibuja una línea por MA y solo se muestra la elegida
+m = plot(zlema, title="MA Basis (fill)", color=color.new(zlemaColor, 100), editable=false)
+plot(maType == "ZLEMA" ? zlema : na, title="ZLEMA", linewidth=2, color=zlemaColor)
+plot(maType == "ALMA" ? zlema : na, title="ALMA", linewidth=2, color=zlemaColor)
+plot(maType == "T3 Tillson" ? zlema : na, title="T3 Tillson", linewidth=2, color=zlemaColor)
+plot(maType == "VIDYA" ? zlema : na, title="VIDYA", linewidth=2, color=zlemaColor)
+plot(maType == "KAMA" ? zlema : na, title="KAMA", linewidth=2, color=zlemaColor)
 upper = plot(trend == -1 ? zlema+volatility : na, style = plot.style_linebr, color = color.new(red, 90), title = "Upper Deviation Band")
 lower = plot(trend == 1 ? zlema-volatility : na, style = plot.style_linebr, color = color.new(green, 90), title = "Lower Deviation Band")
 
