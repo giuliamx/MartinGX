@@ -6,7 +6,7 @@ length = input.int(70, "Length", tooltip = "The Look-Back window for the Moving 
 mult = input.float(1.2, "Band Multiplier", tooltip = "This value controls the thickness of the bands, a larger value makes the indicato less noisy", group = "Main Calculations")
 volLength = input.int(70, "Volatility Length", minval = 1, tooltip = "Velas usadas para el ATR de la volatilidad (independiente del Length de la ZLEMA)", group = "Main Calculations")
 almaOffset = input.float(0.85, "ALMA Offset", minval = 0, maxval = 1, step = 0.05, group = "MA Settings")
-almaSigma = input.float(6, "ALMA Sigma", minval = 0.1, step = 0.5, group = "MA Settings")
+almaSigma = input.float(6, "ALMA Sigma", minval = 1, maxval = 10, step = 0.5, group = "MA Settings")
 t3Factor = input.float(0.7, "T3 Volume Factor", minval = 0, maxval = 1, step = 0.1, group = "MA Settings")
 kamaFast = input.int(2, "KAMA Fast Length", minval = 1, group = "MA Settings")
 kamaSlow = input.int(30, "KAMA Slow Length", minval = 1, group = "MA Settings")
