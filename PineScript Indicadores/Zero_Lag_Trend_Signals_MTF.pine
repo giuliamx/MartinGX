@@ -5,6 +5,11 @@ maType = input.string("ZLEMA", "MA Type", options = ["ZLEMA", "ALMA", "T3 Tillso
 length = input.int(70, "Length", tooltip = "The Look-Back window for the Moving Average calculations", group = "Main Calculations")
 mult = input.float(1.2, "Band Multiplier", tooltip = "This value controls the thickness of the bands, a larger value makes the indicato less noisy", group = "Main Calculations")
 volLength = input.int(70, "Volatility Length", minval = 1, tooltip = "Velas usadas para el ATR de la volatilidad (independiente del Length de la ZLEMA)", group = "Main Calculations")
+almaOffset = input.float(0.85, "ALMA Offset", minval = 0, maxval = 1, step = 0.05, group = "MA Settings")
+almaSigma = input.float(6, "ALMA Sigma", minval = 0.1, step = 0.5, group = "MA Settings")
+t3Factor = input.float(0.7, "T3 Volume Factor", minval = 0, maxval = 1, step = 0.1, group = "MA Settings")
+kamaFast = input.int(2, "KAMA Fast Length", minval = 1, group = "MA Settings")
+kamaSlow = input.int(30, "KAMA Slow Length", minval = 1, group = "MA Settings")
 t1 = input.timeframe("5", "Time frame 1", group = "Extra Timeframes")
 t2 = input.timeframe("15", "Time frame 2", group = "Extra Timeframes")
 t3 = input.timeframe("60", "Time frame 3", group = "Extra Timeframes")
@@ -21,10 +26,10 @@ lag = math.floor((length - 1) / 2)
 maZlema = ta.ema(src + (src - src[lag]), length)
 
 // ALMA
-maAlma = ta.alma(src, length, 0.85, 6)
+maAlma = ta.alma(src, length, almaOffset, almaSigma)
 
-// T3 Tillson (factor 0.7)
-t3a = 0.7
+// T3 Tillson
+t3a = t3Factor
 e1 = ta.ema(src, length)
 e2 = ta.ema(e1, length)
 e3 = ta.ema(e2, length)
@@ -39,9 +44,11 @@ vK = nz(math.abs(ta.cmo(src, length)) / 100)
 var float maVidya = na
 maVidya := vAlpha * vK * src + (1 - vAlpha * vK) * nz(maVidya[1], src)
 
-// KAMA (fast 2, slow 30)
+// KAMA
 kER = nz(math.abs(src - src[length]) / math.sum(math.abs(ta.change(src)), length))
-kSC = math.pow(kER * (2.0 / 3 - 2.0 / 31) + 2.0 / 31, 2)
+kFastSC = 2.0 / (kamaFast + 1)
+kSlowSC = 2.0 / (kamaSlow + 1)
+kSC = math.pow(kER * (kFastSC - kSlowSC) + kSlowSC, 2)
 var float maKama = na
 maKama := nz(maKama[1], src) + kSC * (src - nz(maKama[1], src))
 
