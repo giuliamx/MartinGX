@@ -1,0 +1,700 @@
+//@version=6
+indicator("Zero Lag Trend Signals (MTF) + Risk", shorttitle="0️⃣Zero Lag Signals", overlay=true, max_lines_count=500, max_labels_count=500)
+
+src        = input.source(close, "Source", tooltip = "Fuente de precio para la MA", group = "Main Calculations")
+maType     = input.string("ZLEMA", "MA Type", options = ["ZLEMA", "ALMA", "T3 Tillson", "VIDYA", "KAMA"], group = "Main Calculations")
+length     = input.int(70, "Length", minval = 2, tooltip = "The Look-Back window for the Moving Average calculations", group = "Main Calculations")
+mult       = input.float(1.2, "Band Multiplier", tooltip = "This value controls the thickness of the bands, a larger value makes the indicator less noisy", group = "Main Calculations")
+volLength  = input.int(70, "Volatility Length", minval = 1, tooltip = "Velas usadas para el ATR de la volatilidad (independiente del Length de la ZLEMA)", group = "Main Calculations")
+confBars   = input.int(2, "Confirmation Bars", minval = 1, tooltip = "Velas consecutivas que deben cerrar fuera de la banda para confirmar el cambio de tendencia", group = "Main Calculations")
+
+almaOffset = input.float(0.85, "ALMA Offset", minval = 0, maxval = 1, step = 0.05, group = "MA Settings")
+almaSigma  = input.float(6, "ALMA Sigma", minval = 1, maxval = 10, step = 0.5, group = "MA Settings")
+t3Factor   = input.float(0.7, "T3 Volume Factor", minval = 0, maxval = 1, step = 0.1, group = "MA Settings")
+kamaFast   = input.int(2, "KAMA Fast Length", minval = 1, group = "MA Settings")
+kamaSlow   = input.int(30, "KAMA Slow Length", minval = 1, group = "MA Settings")
+
+t1 = input.timeframe("5", "Time frame 1", group = "Extra Timeframes")
+t2 = input.timeframe("15", "Time frame 2", group = "Extra Timeframes")
+t3 = input.timeframe("60", "Time frame 3", group = "Extra Timeframes")
+t4 = input.timeframe("240", "Time frame 4", group = "Extra Timeframes")
+t5 = input.timeframe("1D", "Time frame 5", group = "Extra Timeframes")
+
+green = input.color(#00ffbb, "Bullish Color", group = "Appearance")
+red   = input.color(#ff1100, "Bearish Color", group = "Appearance")
+
+
+// ══════════════════════════════════════════════════════════
+// RISK MANAGEMENT — INPUTS (adaptado de Kalman SuperTrend Sentinel)
+// ══════════════════════════════════════════════════════════
+const string GRP_RISK = "🛡️ Risk Management"
+const string GRP_DASH = "📊 Dashboard"
+const string GRP_RALERT = "🔔 Trade Alerts"
+const string SL_ATR = "ATR"
+const string SL_WICK = "Wick-Anchored"
+const string SL_BAND = "Band"
+const string ST_ALL = "All-Time"
+const string ST_24H = "24 Hours"
+const int LINE_FORWARD_BARS = 20
+const int LINE_UPDATE_BARS = 5
+const int LABEL_OFFSET_BARS = 1
+const int BE_DIM_TRANSP = 70
+const int FORM_LEN = 10
+const int GAUGE_WIDTH = 8
+const int MS_DAY = 86400000
+const int STATS_PRUNE_DAYS = 31
+const int STATS_30D_DAYS = 30
+const float WICK_BUFFER_ATR = 0.25
+const float WICK_MIN_ATR = 0.5
+
+entryTriggerInput = input.string("Trend Flip", "Entry Trigger", options = ["Trend Flip", "Trend Flip + Entry Signals"], group = GRP_RISK,
+     tooltip = "Qué abre un trade simulado (al cierre de vela):\n• Trend Flip: etiquetas grandes ▲/▼ (cambio de tendencia confirmado)\n• Trend Flip + Entry Signals: además las flechas chicas de re-entrada, solo si no hay posición abierta en esa dirección")
+slModeInput = input.string("ATR", "SL Mode", options = ["Band", "Wick-Anchored", "ATR"], group = GRP_RISK,
+     tooltip = "Cómo se coloca el stop-loss al entrar:\n• Band: en la banda de volatilidad opuesta (MA ∓ volatility) de la vela de entrada (distancia mín. 0.5×ATR)\n• Wick-Anchored: más allá de la mecha de la vela señal + 0.25×ATR (distancia mín. 0.5×ATR)\n• ATR: SL Multiplier × ATR desde la entrada (lo fija el Risk Preset)")
+riskPresetInput = input.string("Balanced", "Risk Preset", options = ["Conservative", "Balanced", "Aggressive", "Scalping", "Custom"], group = GRP_RISK,
+     tooltip = "• Conservative: SL 2.5×ATR, TP 1R/2R/4R\n• Balanced: SL 1.5×ATR, TP 1R/2R/3R\n• Aggressive: SL 1.0×ATR, TP 1.5R/2.5R/4R\n• Scalping: SL 0.8×ATR, TP 0.8R/1.5R/2R\n• Custom: valores de abajo. Band y Wick-Anchored ignoran el SL del preset.")
+atrLenRiskInput = input.int(13, "ATR Length", minval = 5, maxval = 50, group = GRP_RISK, tooltip = "Período ATR para el stop-loss.")
+slMultInput = input.float(1.5, " ├ SL Multiplier ×ATR (Custom)", minval = 0.5, maxval = 5.0, step = 0.1, group = GRP_RISK)
+tp1MultInput = input.float(1.0, " ├ TP1 ×Risk (Custom)", minval = 0.5, maxval = 5.0, step = 0.1, group = GRP_RISK, tooltip = "Un trade es ganador cuando toca TP1. Debe ser menor que TP2.")
+tp2MultInput = input.float(2.0, " ├ TP2 ×Risk (Custom)", minval = 1.0, maxval = 10.0, step = 0.1, group = GRP_RISK, tooltip = "Solo se registra, no cierra el trade.")
+tp3MultInput = input.float(3.0, " └ TP3 ×Risk (Custom)", minval = 1.5, maxval = 15.0, step = 0.1, group = GRP_RISK, tooltip = "Objetivo final; cierra el trade como ganador.")
+beInput = input.bool(true, "Break-Even After TP1", group = GRP_RISK, tooltip = "Mueve el SL a la entrada al tocar TP1. Un stop en BE después de TP1 cuenta como ganador.")
+trailStopInput = input.bool(false, "Trail Stop with Band", group = GRP_RISK, tooltip = "Tras la entrada, el SL sigue la banda de volatilidad en cada vela cerrada. Solo se ajusta, nunca se afloja.")
+showSlTpInput = input.bool(true, "Show SL/TP Lines", group = GRP_RISK)
+showTrailPlotInput = input.bool(true, "Show Dynamic Stop Line", group = GRP_RISK, tooltip = "Dibuja vela a vela el SL activo (inicial, BE o trailing) mientras hay un trade abierto.")
+showSlTpLabelsInput = input.bool(true, "Show SL/TP Labels", group = GRP_RISK)
+showPctOnLabelsInput = input.bool(true, "Show % Distance on Labels", group = GRP_RISK)
+labelFontSizeInput = input.string("Small", "SL/TP Label Size", options = ["Tiny", "Small", "Normal", "Large", "Huge"], group = GRP_RISK)
+entryLineStyleInput = input.string("Dotted", "Entry Line Style", options = ["Solid", "Dashed", "Dotted"], group = GRP_RISK)
+slLineStyleInput = input.string("Solid", "SL Line Style", options = ["Solid", "Dashed", "Dotted"], group = GRP_RISK)
+tpLineStyleInput = input.string("Dashed", "TP Line Style", options = ["Solid", "Dashed", "Dotted"], group = GRP_RISK)
+
+showDashInput = input.bool(true, "Show Dashboard", group = GRP_DASH)
+dashPosInput = input.string("Bottom Right", "Dashboard Position", options = ["Top Left", "Top Right", "Bottom Left", "Bottom Right", "Middle Right"], group = GRP_DASH,
+     tooltip = "Posición del dashboard (incluye la sección MTF).")
+dashFontSizeInput = input.string("Small", "Dashboard Font Size", options = ["Small", "Normal", "Large", "Huge"], group = GRP_DASH)
+showTradeSecInput = input.bool(true, " ├ Trade section", group = GRP_DASH)
+showStatsSecInput = input.bool(true, " ├ Stats section", group = GRP_DASH)
+showMtfSecInput = input.bool(true, " └ MTF section", group = GRP_DASH)
+statsPeriodInput = input.string("All-Time", "Win Rate Period", options = ["24 Hours", "30 Days", "All-Time"], group = GRP_DASH,
+     tooltip = "⚠️ Las estadísticas se reinician al recargar el gráfico.")
+
+webhookInput = input.bool(false, "Webhook JSON Format", group = GRP_RALERT)
+alertEntryInput = input.bool(true, "Alert on Entry", group = GRP_RALERT)
+alertTpInput = input.bool(true, "Alert on TP / Break-Even / Trail", group = GRP_RALERT)
+alertSlInput = input.bool(true, "Alert on SL Hit, TP3 & Reversal", group = GRP_RALERT)
+
+[effSLMult, effTP1m, effTP2m, effTP3m] = switch riskPresetInput
+    "Conservative" => [2.5, 1.0, 2.0, 4.0]
+    "Aggressive"   => [1.0, 1.5, 2.5, 4.0]
+    "Scalping"     => [0.8, 0.8, 1.5, 2.0]
+    "Custom"       => [slMultInput, tp1MultInput, tp2MultInput, tp3MultInput]
+    => [1.5, 1.0, 2.0, 3.0]
+
+if barstate.isfirst
+    if effTP1m >= effTP2m or effTP2m >= effTP3m
+        runtime.error("Invalid TP multipliers: required TP1 < TP2 < TP3")
+
+// ── Theme-aware palette ──
+isDark = color.r(chart.bg_color) < 128
+TEXT_COLOR = isDark ? #E0E0E0 : #1A1A1A
+TEXT_MUTED = isDark ? #9E9E9E : #757575
+BULL_TEXT = isDark ? #00E676 : #00A152
+BEAR_TEXT = isDark ? #FF5252 : #D32F2F
+NEUTRAL_TEXT = isDark ? #FFEB3B : #F57F17
+TABLE_BG = isDark ? color.new(#131722, 5) : color.new(#FFFFFF, 5)
+TABLE_BORDER = isDark ? #2A2E39 : #D0D0D0
+TABLE_ROW_ALT = isDark ? #1C2030 : #F0F4F8
+HEADER_BG = isDark ? #0D47A1 : #1565C0
+HEADER_BG_BULL = #0F6E56
+HEADER_BG_BEAR = #A32D2D
+SL_COLOR = isDark ? #E57373 : #B71C1C
+TP1_COLOR = isDark ? color.new(#66BB6A, 30) : color.new(#388E3C, 30)
+TP2_COLOR = isDark ? color.new(#66BB6A, 40) : color.new(#388E3C, 40)
+TP3_COLOR = isDark ? #66BB6A : #388E3C
+ENTRY_COLOR = isDark ? #5C8AAE : #34495E
+TP_LABEL_COLOR = isDark ? #66BB6A : #388E3C
+TP_HIT_COLOR = isDark ? #4DB6AC : #00695C
+BE_COLOR = isDark ? #FFA726 : #E65100
+LABEL_TEXT = isDark ? #1A1A1A : #FFFFFF
+
+// ── Helpers ──
+fmtPrice(float v) =>
+    na(v) ? "—" : str.tostring(v, format.mintick)
+
+formatPctFromEntry(float level, float entry) =>
+    string res = ""
+    if showPctOnLabelsInput and not na(level) and not na(entry) and entry != 0
+        float pct = (level - entry) / entry * 100.0
+        res := " (" + (pct >= 0 ? "+" : "") + str.tostring(pct, "#.##") + "%)"
+    res
+
+sizeFromString(string s) =>
+    s == "Tiny" ? size.tiny : s == "Small" ? size.small : s == "Normal" ? size.normal : s == "Large" ? size.large : s == "Huge" ? size.huge : size.small
+
+sizeDownFromString(string s) =>
+    s == "Small" ? size.tiny : s == "Normal" ? size.small : s == "Large" ? size.normal : s == "Huge" ? size.large : size.tiny
+
+lineStyleFromString(string s) =>
+    s == "Dashed" ? line.style_dashed : s == "Dotted" ? line.style_dotted : line.style_solid
+
+tfLabel(string tf) =>
+    int sec = timeframe.in_seconds(tf)
+    sec < 3600 ? str.tostring(sec / 60) + "m" : sec < 86400 ? str.tostring(sec / 3600) + "H" : sec < 604800 ? str.tostring(sec / 86400) + "D" : tf
+
+jNum(float v) =>
+    na(v) ? "null" : str.tostring(v, format.mintick)
+
+jsonHead(string ev, string action, int side, int id) =>
+    '{"event":"' + ev + '","action":"' + action + '","side":"' + (side == 1 ? "long" : side == -1 ? "short" : "none") + '","id":' + (na(id) ? "null" : str.tostring(id)) + ',"ticker":"' + syminfo.tickerid + '","tf":"' + timeframe.period + '","time":' + str.tostring(time) + ',"price":' + jNum(close)
+
+buildGauge(float value, float maxVal, int width) =>
+    string result = ""
+    int filled = maxVal <= 0 ? 0 : math.round(math.min(width, math.max(0.0, value / maxVal * width)))
+    for i = 0 to width - 1
+        result += i < filled ? "▰" : "▱"
+    result
+
+periodStats(array<int> tms, array<bool> wns, int cutoff) =>
+    int w = 0
+    int l = 0
+    int n = array.size(tms)
+    if n > 0
+        for i = 0 to n - 1
+            if array.get(tms, i) >= cutoff
+                if array.get(wns, i)
+                    w += 1
+                else
+                    l += 1
+    [w, l]
+
+dashRow(table tb, int r, string k, string v, color vc, string tip, string fs) =>
+    color rb = r % 2 == 0 ? TABLE_BG : TABLE_ROW_ALT
+    table.cell(tb, 0, r, k, text_color = TEXT_MUTED, text_size = fs, bgcolor = rb, text_halign = text.align_left, tooltip = tip)
+    table.cell(tb, 1, r, v, text_color = vc, text_size = fs, bgcolor = rb, text_halign = text.align_right)
+    r + 1
+
+dashDivider(table tb, int r, string txt, string fs) =>
+    table.cell(tb, 0, r, txt, text_color = TEXT_MUTED, bgcolor = TABLE_ROW_ALT, text_size = fs, text_halign = text.align_center)
+    table.merge_cells(tb, 0, r, 1, r)
+    r + 1
+
+lag = math.floor((length - 1) / 2)
+
+// ZLEMA
+maZlema = ta.ema(src + (src - src[lag]), length)
+
+// ALMA
+maAlma = ta.alma(src, length, almaOffset, almaSigma)
+
+// T3 Tillson
+t3a = t3Factor
+e1 = ta.ema(src, length)
+e2 = ta.ema(e1, length)
+e3 = ta.ema(e2, length)
+e4 = ta.ema(e3, length)
+e5 = ta.ema(e4, length)
+e6 = ta.ema(e5, length)
+maT3 = -math.pow(t3a, 3) * e6 + (3 * math.pow(t3a, 2) + 3 * math.pow(t3a, 3)) * e5 + (-6 * math.pow(t3a, 2) - 3 * t3a - 3 * math.pow(t3a, 3)) * e4 + (1 + 3 * t3a + math.pow(t3a, 3) + 3 * math.pow(t3a, 2)) * e3
+
+// VIDYA (Variable Index Dynamic Average, CMO-based)
+vAlpha = 2.0 / (length + 1)
+vK = nz(math.abs(ta.cmo(src, length)) / 100)
+var float maVidya = na
+maVidya := vAlpha * vK * src + (1 - vAlpha * vK) * nz(maVidya[1], src)
+
+// KAMA
+kNoise  = math.sum(math.abs(ta.change(src)), length)
+kER     = kNoise != 0 ? nz(math.abs(src - src[length]) / kNoise) : 0.0
+kFastSC = 2.0 / (kamaFast + 1)
+kSlowSC = 2.0 / (kamaSlow + 1)
+kSC     = math.pow(kER * (kFastSC - kSlowSC) + kSlowSC, 2)
+var float maKama = na
+maKama := nz(maKama[1], src) + kSC * (src - nz(maKama[1], src))
+
+// Basis seleccionada (se mantiene el nombre "zlema" para no alterar el resto del script)
+zlema = switch maType
+    "ALMA"       => maAlma
+    "T3 Tillson" => maT3
+    "VIDYA"      => maVidya
+    "KAMA"       => maKama
+    => maZlema
+
+volatility = ta.highest(ta.atr(volLength), volLength * 3) * mult
+
+var int trend = 0
+
+// Confirmación de cambio de tendencia: N velas consecutivas cerrando fuera de la banda
+upBand = zlema + volatility
+dnBand = zlema - volatility
+var int upCount = 0
+var int dnCount = 0
+upCount := close > upBand ? upCount + 1 : 0
+dnCount := close < dnBand ? dnCount + 1 : 0
+if upCount >= confBars
+    trend := 1
+if dnCount >= confBars
+    trend := -1
+
+zlemaColor = trend == 1 ? color.new(green, 70) : color.new(red, 70)
+
+// Pine no permite títulos dinámicos en plot(): se dibuja una línea por MA y solo se muestra la elegida
+m = plot(zlema, title="MA Basis (fill)", color=color.new(zlemaColor, 100), editable=false)
+plot(maType == "ZLEMA"      ? zlema : na, title="ZLEMA",      linewidth=2, color=zlemaColor)
+plot(maType == "ALMA"       ? zlema : na, title="ALMA",       linewidth=2, color=zlemaColor)
+plot(maType == "T3 Tillson" ? zlema : na, title="T3 Tillson", linewidth=2, color=zlemaColor)
+plot(maType == "VIDYA"      ? zlema : na, title="VIDYA",      linewidth=2, color=zlemaColor)
+plot(maType == "KAMA"       ? zlema : na, title="KAMA",       linewidth=2, color=zlemaColor)
+
+upper = plot(trend == -1 ? zlema + volatility : na, style = plot.style_linebr, color = color.new(red, 90), title = "Upper Deviation Band")
+lower = plot(trend == 1 ? zlema - volatility : na, style = plot.style_linebr, color = color.new(green, 90), title = "Lower Deviation Band")
+
+fill(m, upper, (open + close) / 2, zlema + volatility, color.new(red, 90), color.new(red, 70))
+fill(m, lower, (open + close) / 2, zlema - volatility, color.new(green, 90), color.new(green, 70))
+
+// Señales calculadas una sola vez en cada vela (evita advertencias de consistencia en v6)
+bullTrend = ta.crossover(trend, 0)
+bearTrend = ta.crossunder(trend, 0)
+anyTrend  = ta.cross(trend, 0)
+crossUp   = ta.crossover(close, zlema)
+crossDn   = ta.crossunder(close, zlema)
+bullEntry = crossUp and trend == 1 and trend[1] == 1
+bearEntry = crossDn and trend == -1 and trend[1] == -1
+
+plotshape(bearTrend ? zlema + volatility : na, "Bearish Trend", shape.labeldown, location.absolute, red, text = "▼", textcolor = chart.fg_color, size = size.small)
+plotshape(bullTrend ? zlema - volatility : na, "Bullish Trend", shape.labelup, location.absolute, green, text = "▲", textcolor = chart.fg_color, size = size.small)
+
+plotchar(bullEntry ? zlema - volatility * 1.5 : na, "Bullish Entry", "▲", location.absolute, green, size = size.tiny)
+plotchar(bearEntry ? zlema + volatility * 1.5 : na, "Bearish Entry", "▼", location.absolute, red, size = size.tiny)
+
+
+// ══════════════════════════════════════════════════════════
+// RISK MANAGEMENT — TRADE ENGINE (señales al cierre de vela)
+// ══════════════════════════════════════════════════════════
+float riskAtr = nz(ta.atr(atrLenRiskInput), 0.0)
+float slDistance = riskAtr * effSLMult
+float bandTrail = trend == 1 ? dnBand : trend == -1 ? upBand : na
+
+var float activeEntry = na
+var float activeSL = na
+var float activeTP1 = na
+var float activeTP2 = na
+var float activeTP3 = na
+var float activeRisk = na
+var int activeDir = 0
+var int entryBarIdx = na
+var int tradeId = na
+var bool tp1Reached = false
+var bool tp2Reached = false
+var bool tp3Reached = false
+var bool beActive = false
+var bool slTrailed = false
+var int winCount = 0
+var int lossCount = 0
+var string formStr = ""
+var array<int> tradeTimes = array.new<int>()
+var array<bool> tradeWins = array.new<bool>()
+
+// Pine no permite modificar variables globales dentro de funciones: se devuelve el nuevo formStr
+recordTrade(string form, bool win) =>
+    string f = form + (win ? "▰" : "▱")
+    if str.length(f) > FORM_LEN
+        f := str.substring(f, str.length(f) - FORM_LEN)
+    array.push(tradeTimes, time)
+    array.push(tradeWins, win)
+    while array.size(tradeTimes) > 0 and array.get(tradeTimes, 0) < time - MS_DAY * STATS_PRUNE_DAYS
+        array.shift(tradeTimes)
+        array.shift(tradeWins)
+    f
+
+bool beActiveAtBarStart = beActive
+float effectiveSL = activeSL
+
+bool canCheckHit = activeDir != 0 and not na(entryBarIdx) and bar_index > entryBarIdx and barstate.isconfirmed
+bool slHitRaw = canCheckHit and (activeDir == 1 ? low <= effectiveSL : high >= effectiveSL)
+bool tp1HitRaw = canCheckHit and (activeDir == 1 ? high >= activeTP1 : low <= activeTP1)
+bool tp2HitRaw = canCheckHit and (activeDir == 1 ? high >= activeTP2 : low <= activeTP2)
+bool tp3HitRaw = canCheckHit and (activeDir == 1 ? high >= activeTP3 : low <= activeTP3)
+bool tp1FirstTouch = tp1HitRaw and not tp1Reached
+bool tp2FirstTouch = tp2HitRaw and not tp2Reached
+bool tp3FirstTouch = tp3HitRaw and not tp3Reached
+if tp1FirstTouch
+    tp1Reached := true
+if tp2FirstTouch
+    tp2Reached := true
+if tp3FirstTouch
+    tp3Reached := true
+
+bool beJustActivated = false
+if beInput and tp1FirstTouch and not beActive and activeDir != 0
+    activeSL := activeDir == 1 ? math.max(activeSL, activeEntry) : math.min(activeSL, activeEntry)
+    beActive := true
+    beJustActivated := true
+
+var float hitSL = na
+var float hitEntry = na
+if slHitRaw
+    hitSL := effectiveSL
+    hitEntry := activeEntry
+
+float exitEntry = activeEntry
+int exitDir = activeDir
+int exitId = tradeId
+float exitTP1 = activeTP1
+float exitTP2 = activeTP2
+float exitTP3 = activeTP3
+bool exitBeActive = beActiveAtBarStart
+bool exitTrailed = slTrailed
+bool displayTp1Reached = tp1Reached
+
+// Cierre: el primer toque de TP en la misma vela tiene prioridad sobre el SL
+bool closeBySl = slHitRaw and not tp1FirstTouch and not tp3FirstTouch
+bool evSlHit = closeBySl and activeDir != 0
+bool evTp3Hit = tp3HitRaw and activeDir != 0
+bool evTp1Hit = tp1FirstTouch and activeDir != 0
+bool evTp2Hit = tp2FirstTouch and activeDir != 0
+
+if (tp3HitRaw or closeBySl) and activeDir != 0
+    bool tradeWin = tp1Reached
+    if tradeWin
+        winCount += 1
+    else
+        lossCount += 1
+    formStr := recordTrade(formStr, tradeWin)
+    activeDir := 0
+    activeEntry := na
+    activeSL := na
+    activeTP1 := na
+    activeTP2 := na
+    activeTP3 := na
+    activeRisk := na
+    entryBarIdx := na
+    tp1Reached := false
+    tp2Reached := false
+    tp3Reached := false
+    beActive := false
+    slTrailed := false
+
+// Trailing stop opcional con la banda (solo ajusta, efectivo desde la próxima vela)
+bool evTrailMove = false
+if trailStopInput and activeDir != 0 and activeDir == trend and barstate.isconfirmed and bar_index > entryBarIdx and not na(bandTrail)
+    float trailSL = activeDir == 1 ? math.max(activeSL, bandTrail) : math.min(activeSL, bandTrail)
+    if trailSL != activeSL
+        activeSL := trailSL
+        slTrailed := true
+        evTrailMove := true
+
+// ── Señales de entrada ──
+bool useEntrySignals = entryTriggerInput == "Trend Flip + Entry Signals"
+bool longSig = barstate.isconfirmed and (bullTrend or (useEntrySignals and bullEntry and activeDir != 1))
+bool shortSig = barstate.isconfirmed and (bearTrend or (useEntrySignals and bearEntry and activeDir != -1))
+int sigDir = longSig ? 1 : shortSig ? -1 : 0
+
+var int lastSigDir = 0
+var int lastSigBar = na
+if sigDir != 0
+    lastSigDir := sigDir
+    lastSigBar := bar_index
+
+// ── Reversa ──
+bool evReversal = false
+bool revWin = false
+int revDir = 0
+if (sigDir == -1 and activeDir == 1) or (sigDir == 1 and activeDir == -1)
+    evReversal := true
+    revDir := activeDir
+    revWin := tp1Reached
+    if revWin
+        winCount += 1
+    else
+        lossCount += 1
+    formStr := recordTrade(formStr, revWin)
+    activeDir := 0
+    activeEntry := na
+    activeSL := na
+    activeTP1 := na
+    activeTP2 := na
+    activeTP3 := na
+    activeRisk := na
+    entryBarIdx := na
+    tp1Reached := false
+    tp2Reached := false
+    tp3Reached := false
+    beActive := false
+    slTrailed := false
+
+// ── Entradas ──
+bool evLongEntry = false
+bool evShortEntry = false
+if sigDir == 1 and activeDir == 0 and riskAtr > 0
+    float slLong = slModeInput == SL_ATR ? close - slDistance : slModeInput == SL_WICK ? math.min(low - riskAtr * WICK_BUFFER_ATR, close - riskAtr * WICK_MIN_ATR) : math.min(dnBand, close - riskAtr * WICK_MIN_ATR)
+    float riskLong = close - slLong
+    if riskLong > 0
+        activeEntry := close
+        activeSL := slLong
+        activeTP1 := close + riskLong * effTP1m
+        activeTP2 := close + riskLong * effTP2m
+        activeTP3 := close + riskLong * effTP3m
+        activeRisk := riskLong
+        activeDir := 1
+        entryBarIdx := bar_index
+        tradeId := time
+        evLongEntry := true
+
+if sigDir == -1 and activeDir == 0 and riskAtr > 0
+    float slShort = slModeInput == SL_ATR ? close + slDistance : slModeInput == SL_WICK ? math.max(high + riskAtr * WICK_BUFFER_ATR, close + riskAtr * WICK_MIN_ATR) : math.max(upBand, close + riskAtr * WICK_MIN_ATR)
+    float riskShort = slShort - close
+    if riskShort > 0
+        activeEntry := close
+        activeSL := slShort
+        activeTP1 := close - riskShort * effTP1m
+        activeTP2 := close - riskShort * effTP2m
+        activeTP3 := close - riskShort * effTP3m
+        activeRisk := riskShort
+        activeDir := -1
+        entryBarIdx := bar_index
+        tradeId := time
+        evShortEntry := true
+
+bool evAnyEntry = evLongEntry or evShortEntry
+
+// ══════════════════════════════════════════════════════════
+// SL / TP LINES & LABELS
+// ══════════════════════════════════════════════════════════
+var line entryLine = na
+var line slLine = na
+var line tp1Line = na
+var line tp2Line = na
+var line tp3Line = na
+var label entryLabel = na
+var label slLabel = na
+var label tp1Label = na
+var label tp2Label = na
+var label tp3Label = na
+string lblFont = sizeFromString(labelFontSizeInput)
+
+if showSlTpInput and not evAnyEntry
+    if tp1FirstTouch and not na(tp1Line)
+        line.set_color(tp1Line, TP_HIT_COLOR)
+        line.set_style(tp1Line, line.style_solid)
+        if showSlTpLabelsInput and not na(tp1Label)
+            label.set_text(tp1Label, "TP1 ✓ " + fmtPrice(exitTP1) + formatPctFromEntry(exitTP1, exitEntry))
+            label.set_color(tp1Label, TP_HIT_COLOR)
+    if tp2FirstTouch and not na(tp2Line)
+        line.set_color(tp2Line, TP_HIT_COLOR)
+        line.set_style(tp2Line, line.style_solid)
+        if showSlTpLabelsInput and not na(tp2Label)
+            label.set_text(tp2Label, "TP2 ✓ " + fmtPrice(exitTP2) + formatPctFromEntry(exitTP2, exitEntry))
+            label.set_color(tp2Label, TP_HIT_COLOR)
+    if tp3FirstTouch and not na(tp3Line)
+        line.set_color(tp3Line, TP_HIT_COLOR)
+        line.set_style(tp3Line, line.style_solid)
+        if showSlTpLabelsInput and not na(tp3Label)
+            label.set_text(tp3Label, "TP3 ✓ " + fmtPrice(exitTP3) + formatPctFromEntry(exitTP3, exitEntry))
+            label.set_color(tp3Label, TP_HIT_COLOR)
+
+if showSlTpInput and evAnyEntry
+    line.delete(entryLine)
+    line.delete(slLine)
+    line.delete(tp1Line)
+    line.delete(tp2Line)
+    line.delete(tp3Line)
+    label.delete(entryLabel)
+    label.delete(slLabel)
+    label.delete(tp1Label)
+    label.delete(tp2Label)
+    label.delete(tp3Label)
+    int xA = bar_index
+    int xB = bar_index + LINE_FORWARD_BARS
+    entryLine := line.new(xA, activeEntry, xB, activeEntry, color = ENTRY_COLOR, style = lineStyleFromString(entryLineStyleInput), width = 1)
+    slLine := line.new(xA, activeSL, xB, activeSL, color = SL_COLOR, style = lineStyleFromString(slLineStyleInput), width = 2)
+    tp1Line := line.new(xA, activeTP1, xB, activeTP1, color = TP1_COLOR, style = lineStyleFromString(tpLineStyleInput), width = 1)
+    tp2Line := line.new(xA, activeTP2, xB, activeTP2, color = TP2_COLOR, style = lineStyleFromString(tpLineStyleInput), width = 1)
+    tp3Line := line.new(xA, activeTP3, xB, activeTP3, color = TP3_COLOR, style = lineStyleFromString(tpLineStyleInput), width = 1)
+    if showSlTpLabelsInput
+        int xL = xB + LABEL_OFFSET_BARS
+        entryLabel := label.new(xL, activeEntry, "ENTRY " + fmtPrice(activeEntry), color = ENTRY_COLOR, textcolor = LABEL_TEXT, style = label.style_label_left, size = lblFont)
+        slLabel := label.new(xL, activeSL, "SL " + fmtPrice(activeSL) + formatPctFromEntry(activeSL, activeEntry), color = SL_COLOR, textcolor = LABEL_TEXT, style = label.style_label_left, size = lblFont)
+        tp1Label := label.new(xL, activeTP1, "TP1 " + fmtPrice(activeTP1) + formatPctFromEntry(activeTP1, activeEntry), color = TP_LABEL_COLOR, textcolor = LABEL_TEXT, style = label.style_label_left, size = lblFont)
+        tp2Label := label.new(xL, activeTP2, "TP2 " + fmtPrice(activeTP2) + formatPctFromEntry(activeTP2, activeEntry), color = TP_LABEL_COLOR, textcolor = LABEL_TEXT, style = label.style_label_left, size = lblFont)
+        tp3Label := label.new(xL, activeTP3, "TP3 " + fmtPrice(activeTP3) + formatPctFromEntry(activeTP3, activeEntry), color = TP_LABEL_COLOR, textcolor = LABEL_TEXT, style = label.style_label_left, size = lblFont)
+
+if showSlTpInput and beJustActivated and activeDir != 0
+    if not na(slLine)
+        line.set_color(slLine, color.new(SL_COLOR, BE_DIM_TRANSP))
+    if showSlTpLabelsInput
+        if not na(slLabel)
+            label.set_color(slLabel, color.new(SL_COLOR, BE_DIM_TRANSP))
+        if not na(entryLabel)
+            label.set_text(entryLabel, "ENTRY " + fmtPrice(activeEntry) + " → SL (BE)")
+            label.set_color(entryLabel, BE_COLOR)
+
+// Trailing stop dinámico: la línea y la etiqueta del SL siguen al stop cuando se mueve
+if showSlTpInput and evTrailMove and not evAnyEntry and not na(slLine)
+    line.set_xy1(slLine, bar_index, activeSL)
+    line.set_y2(slLine, activeSL)
+    line.set_color(slLine, ENTRY_COLOR)
+    if showSlTpLabelsInput and not na(slLabel)
+        label.set_y(slLabel, activeSL)
+        label.set_text(slLabel, "TRAIL SL " + fmtPrice(activeSL) + formatPctFromEntry(activeSL, activeEntry))
+        label.set_color(slLabel, ENTRY_COLOR)
+
+plot(showTrailPlotInput and activeDir != 0 ? activeSL : na, "Dynamic Stop", color = slTrailed ? ENTRY_COLOR : beActive ? BE_COLOR : SL_COLOR, linewidth = 2, style = plot.style_steplinebr)
+
+if showSlTpInput and activeDir != 0 and not na(slLine)
+    int xU = bar_index + LINE_UPDATE_BARS
+    line.set_x2(entryLine, xU)
+    line.set_x2(slLine, xU)
+    line.set_x2(tp1Line, xU)
+    line.set_x2(tp2Line, xU)
+    line.set_x2(tp3Line, xU)
+    if showSlTpLabelsInput and not na(slLabel)
+        label.set_x(entryLabel, xU + LABEL_OFFSET_BARS)
+        label.set_x(slLabel, xU + LABEL_OFFSET_BARS)
+        label.set_x(tp1Label, xU + LABEL_OFFSET_BARS)
+        label.set_x(tp2Label, xU + LABEL_OFFSET_BARS)
+        label.set_x(tp3Label, xU + LABEL_OFFSET_BARS)
+
+// ── MTF (se muestra en el dashboard) ──
+s1 = request.security(syminfo.tickerid, t1, trend)
+s2 = request.security(syminfo.tickerid, t2, trend)
+s3 = request.security(syminfo.tickerid, t3, trend)
+s4 = request.security(syminfo.tickerid, t4, trend)
+s5 = request.security(syminfo.tickerid, t5, trend)
+
+// ══════════════════════════════════════════════════════════
+// DASHBOARD (Trade + Stats + MTF)
+// ══════════════════════════════════════════════════════════
+dashPos = switch dashPosInput
+    "Top Left"     => position.top_left
+    "Top Right"    => position.top_right
+    "Bottom Left"  => position.bottom_left
+    "Middle Right" => position.middle_right
+    => position.bottom_right
+
+var table dashTable = na
+if showDashInput and barstate.islast
+    string fs = sizeFromString(dashFontSizeInput)
+    string fsSub = sizeDownFromString(dashFontSizeInput)
+    int tradeRows = showTradeSecInput ? (activeDir != 0 ? 10 : 2) : 0
+    int statsRows = showStatsSecInput ? 6 : 0
+    int mtfRows = showMtfSecInput ? 6 : 0
+    int totalRows = 4 + tradeRows + statsRows + mtfRows
+    if not na(dashTable)
+        table.delete(dashTable)
+    dashTable := table.new(dashPos, 2, totalRows, bgcolor = TABLE_BG, border_color = TABLE_BORDER, border_width = 1, frame_color = TABLE_BORDER, frame_width = 1)
+    string trendWord = trend == 1 ? "Bullish" : trend == -1 ? "Bearish" : "Neutral"
+    color headerBg = trend == 1 ? HEADER_BG_BULL : trend == -1 ? HEADER_BG_BEAR : HEADER_BG
+    int r = 0
+    table.cell(dashTable, 0, r, "◆ " + maType + " · " + trendWord, text_color = #FFFFFF, bgcolor = headerBg, text_size = fs, text_halign = text.align_center)
+    table.merge_cells(dashTable, 0, r, 1, r)
+    r += 1
+    string posStr = activeDir == 1 ? "Long" : activeDir == -1 ? "Short" : "Flat"
+    color posCol = activeDir == 1 ? BULL_TEXT : activeDir == -1 ? BEAR_TEXT : TEXT_MUTED
+    string lastStr = lastSigDir == 0 ? "—" : (lastSigDir == 1 ? "Long" : "Short") + " (" + str.tostring(bar_index - nz(lastSigBar, bar_index)) + " bars)"
+    r := dashRow(dashTable, r, "Position", posStr, posCol, "Estado del motor de trades: posición abierta o flat.", fs)
+    r := dashRow(dashTable, r, "Last Signal", lastStr, lastSigDir == 1 ? BULL_TEXT : lastSigDir == -1 ? BEAR_TEXT : TEXT_MUTED, "Última señal confirmada (velas atrás).", fs)
+    if showTradeSecInput
+        r := dashDivider(dashTable, r, "— Trade —", fsSub)
+        if activeDir != 0
+            float riskPct = activeEntry != 0 and not na(activeSL) ? math.abs(activeEntry - activeSL) / activeEntry * 100 : 0.0
+            color rrColor = effTP1m >= 1.5 ? BULL_TEXT : effTP1m >= 1.0 ? NEUTRAL_TEXT : BEAR_TEXT
+            color riskPctColor = riskPct > 3.0 ? BEAR_TEXT : riskPct > 1.0 ? NEUTRAL_TEXT : BULL_TEXT
+            string slStr = slTrailed ? "Trail @ " + fmtPrice(activeSL) : beActive ? "BE @ " + fmtPrice(activeSL) : fmtPrice(activeSL)
+            r := dashRow(dashTable, r, "Entry", (activeDir == 1 ? "Long @ " : "Short @ ") + fmtPrice(activeEntry), activeDir == 1 ? BULL_TEXT : BEAR_TEXT, "Precio de entrada del trade abierto.", fs)
+            r := dashRow(dashTable, r, "SL", slStr, slTrailed ? ENTRY_COLOR : beActive ? BE_COLOR : SL_COLOR, "SL actual. 'BE @' tras TP1; 'Trail @' si lo ajustó la banda.", fs)
+            r := dashRow(dashTable, r, "TP1", (tp1Reached ? "✓ " : "") + fmtPrice(activeTP1), tp1Reached ? TP_HIT_COLOR : TP_LABEL_COLOR, "Primer objetivo: tocarlo hace ganador al trade.", fs)
+            r := dashRow(dashTable, r, "TP2", (tp2Reached ? "✓ " : "") + fmtPrice(activeTP2), tp2Reached ? TP_HIT_COLOR : TP_LABEL_COLOR, "Segundo objetivo (no cierra el trade).", fs)
+            r := dashRow(dashTable, r, "TP3", (tp3Reached ? "✓ " : "") + fmtPrice(activeTP3), tp3Reached ? TP_HIT_COLOR : TP_LABEL_COLOR, "Objetivo final; cierra el trade.", fs)
+            r := dashRow(dashTable, r, "R:R", str.tostring(effTP1m, "#.#") + "R", rrColor, "Riesgo:Beneficio a TP1.", fs)
+            r := dashRow(dashTable, r, "SL Dist", str.tostring(riskPct, "#.##") + "%", riskPctColor, "Distancia entrada–SL en % del precio de entrada.", fs)
+            float pnlPts = (close - activeEntry) * activeDir
+            float pnlPct = activeEntry != 0 ? pnlPts / activeEntry * 100 : 0.0
+            float liveR = nz(activeRisk) > 0 ? pnlPts / activeRisk : 0.0
+            color pnlColor = pnlPts > 0 ? BULL_TEXT : pnlPts < 0 ? BEAR_TEXT : TEXT_MUTED
+            r := dashRow(dashTable, r, "Reward", (pnlPts >= 0 ? "+" : "") + fmtPrice(pnlPts) + " (" + (pnlPct >= 0 ? "+" : "") + str.tostring(pnlPct, "#.##") + "%)", pnlColor, "Ganancia/pérdida no realizada del trade abierto al precio actual.", fs)
+            r := dashRow(dashTable, r, "R:R Now", (liveR >= 0 ? "+" : "") + str.tostring(liveR, "#.##") + "R", pnlColor, "R obtenido al precio actual (P&L / riesgo inicial entrada–SL).", fs)
+        else
+            table.cell(dashTable, 0, r, "Flat · waiting for signal", text_color = TEXT_MUTED, bgcolor = TABLE_BG, text_size = fs, text_halign = text.align_center)
+            table.merge_cells(dashTable, 0, r, 1, r)
+            r += 1
+    if showStatsSecInput
+        string periodTag = statsPeriodInput == ST_24H ? "24H" : statsPeriodInput == ST_ALL ? "All-Time" : "30D"
+        int cutoff = statsPeriodInput == ST_24H ? time - MS_DAY : time - MS_DAY * STATS_30D_DAYS
+        [pw, pl] = periodStats(tradeTimes, tradeWins, cutoff)
+        int pWins = statsPeriodInput == ST_ALL ? winCount : pw
+        int pLosses = statsPeriodInput == ST_ALL ? lossCount : pl
+        int pTotal = pWins + pLosses
+        float winRate = pTotal > 0 ? pWins / float(pTotal) * 100.0 : 0.0
+        string dashWR = pTotal > 0 ? str.tostring(winRate, "#.#") + "% " + buildGauge(winRate, 100, GAUGE_WIDTH) : "—"
+        color wrCol = pTotal == 0 ? TEXT_MUTED : winRate >= 55.0 ? BULL_TEXT : winRate >= 45.0 ? NEUTRAL_TEXT : BEAR_TEXT
+        r := dashDivider(dashTable, r, "— Stats · " + periodTag + " —", fsSub)
+        r := dashRow(dashTable, r, "Trades", pTotal > 0 ? str.tostring(pTotal) : "—", pTotal > 0 ? TEXT_COLOR : TEXT_MUTED, "Trades cerrados en el período (se reinicia al recargar).", fs)
+        r := dashRow(dashTable, r, "Wins", pTotal > 0 ? str.tostring(pWins) : "—", pTotal > 0 ? BULL_TEXT : TEXT_MUTED, "TP3, stop en BE tras TP1, o reversa tras TP1.", fs)
+        r := dashRow(dashTable, r, "Losses", pTotal > 0 ? str.tostring(pLosses) : "—", pTotal > 0 ? BEAR_TEXT : TEXT_MUTED, "SL o reversa antes de TP1.", fs)
+        r := dashRow(dashTable, r, "Win Rate", dashWR, wrCol, "Un trade es WIN cuando toca TP1. Conflictos TP/SL en la misma vela se resuelven a favor del TP.", fs)
+        r := dashRow(dashTable, r, "Form", formStr == "" ? "—" : formStr, formStr == "" ? TEXT_MUTED : TEXT_COLOR, "▰ = win · ▱ = loss (más reciente a la derecha).", fs)
+    if showMtfSecInput
+        r := dashDivider(dashTable, r, "— MTF Trend —", fsSub)
+        r := dashRow(dashTable, r, tfLabel(t1), s1 == 1 ? "Bullish" : "Bearish", s1 == 1 ? BULL_TEXT : BEAR_TEXT, "Tendencia en " + t1, fs)
+        r := dashRow(dashTable, r, tfLabel(t2), s2 == 1 ? "Bullish" : "Bearish", s2 == 1 ? BULL_TEXT : BEAR_TEXT, "Tendencia en " + t2, fs)
+        r := dashRow(dashTable, r, tfLabel(t3), s3 == 1 ? "Bullish" : "Bearish", s3 == 1 ? BULL_TEXT : BEAR_TEXT, "Tendencia en " + t3, fs)
+        r := dashRow(dashTable, r, tfLabel(t4), s4 == 1 ? "Bullish" : "Bearish", s4 == 1 ? BULL_TEXT : BEAR_TEXT, "Tendencia en " + t4, fs)
+        r := dashRow(dashTable, r, tfLabel(t5), s5 == 1 ? "Bullish" : "Bearish", s5 == 1 ? BULL_TEXT : BEAR_TEXT, "Tendencia en " + t5, fs)
+    table.cell(dashTable, 0, r, "SL " + slModeInput + " · " + riskPresetInput, text_color = TEXT_MUTED, bgcolor = TABLE_BG, text_size = fsSub, text_halign = text.align_center)
+    table.merge_cells(dashTable, 0, r, 1, r)
+
+// ══════════════════════════════════════════════════════════
+// TRADE ALERTS (usar "Any alert() function call")
+// ══════════════════════════════════════════════════════════
+string tick = syminfo.tickerid
+if beJustActivated and alertTpInput
+    alert(webhookInput ? jsonHead("be", "move_sl", exitDir, exitId) + ',"sl":' + jNum(exitEntry) + '}' : "🛡️ BREAK-EVEN | " + tick + " | SL moved to entry: " + fmtPrice(exitEntry), alert.freq_once_per_bar_close)
+if evTrailMove and alertTpInput
+    alert(webhookInput ? jsonHead("trail", "move_sl", activeDir, tradeId) + ',"sl":' + jNum(activeSL) + '}' : "🔒 TRAIL STOP | " + tick + " | SL moved to: " + fmtPrice(activeSL), alert.freq_once_per_bar_close)
+if evTp1Hit and alertTpInput
+    alert(webhookInput ? jsonHead("tp1", "tp", exitDir, exitId) + ',"level":' + jNum(exitTP1) + '}' : "🎯 TP1 HIT | " + tick + " | TP1: " + fmtPrice(exitTP1) + " | Entry: " + fmtPrice(exitEntry), alert.freq_once_per_bar_close)
+if evTp2Hit and alertTpInput
+    alert(webhookInput ? jsonHead("tp2", "tp", exitDir, exitId) + ',"level":' + jNum(exitTP2) + '}' : "🎯🎯 TP2 HIT | " + tick + " | TP2: " + fmtPrice(exitTP2) + " | Entry: " + fmtPrice(exitEntry), alert.freq_once_per_bar_close)
+if evTp3Hit and alertSlInput
+    alert(webhookInput ? jsonHead("tp3", "close", exitDir, exitId) + ',"level":' + jNum(exitTP3) + ',"result":"win"}' : "🏆 TP3 HIT | " + tick + " | Entry: " + fmtPrice(exitEntry) + " | TP3: " + fmtPrice(exitTP3), alert.freq_once_per_bar_close)
+if evSlHit and alertSlInput
+    string stopText = exitTrailed ? "🔒 TRAIL STOP-OUT | " : exitBeActive ? "🛡️ BE STOP-OUT | " : "🛑 SL HIT | "
+    alert(webhookInput ? jsonHead("sl", "close", exitDir, exitId) + ',"level":' + jNum(hitSL) + ',"result":"' + (displayTp1Reached ? "win" : "loss") + '"}' : stopText + tick + " | Entry: " + fmtPrice(hitEntry) + " | SL: " + fmtPrice(hitSL) + " | " + (displayTp1Reached ? "Win" : "Loss"), alert.freq_once_per_bar_close)
+if evReversal and alertSlInput
+    alert(webhookInput ? jsonHead("reversal", "close", revDir, exitId) + ',"result":"' + (revWin ? "win" : "loss") + '"}' : "🔄 REVERSAL → " + (revDir == 1 ? "SHORT" : "LONG") + " | " + tick + " | " + (revWin ? "Win" : "Loss"), alert.freq_once_per_bar_close)
+if evAnyEntry and alertEntryInput
+    alert(webhookInput ? jsonHead("entry", evLongEntry ? "buy" : "sell", activeDir, tradeId) + ',"entry":' + jNum(activeEntry) + ',"sl":' + jNum(activeSL) + ',"tp1":' + jNum(activeTP1) + ',"tp2":' + jNum(activeTP2) + ',"tp3":' + jNum(activeTP3) + '}' : (evLongEntry ? "🟢 LONG" : "🔴 SHORT") + " | " + tick + " | Price: " + fmtPrice(close) + " | SL: " + fmtPrice(activeSL) + " | TP1: " + fmtPrice(activeTP1) + " | TP2: " + fmtPrice(activeTP2) + " | TP3: " + fmtPrice(activeTP3), alert.freq_once_per_bar_close)
+
+
+/////////////////////////////////////////ALERTS FOR SMALL ARROWS (ENTRY SIGNALS)
+alertcondition(bullEntry, "Bullish Entry Signal", message="Bullish Entry Signal detected. Consider entering a long position.")
+alertcondition(bearEntry, "Bearish Entry Signal", message="Bearish Entry Signal detected. Consider entering a short position.")
+
+/////////////////////////////////////////ALERTS FOR TREND CONDITIONS
+alertcondition(bullTrend, "Bullish Trend")
+alertcondition(bearTrend, "Bearish Trend")
+alertcondition(anyTrend, "(Bullish or Bearish) Trend")
+
+alertcondition(ta.crossover(s1, 0), "Bullish Trend Time Frame 1")
+alertcondition(ta.crossunder(s1, 0), "Bearish Trend Time Frame 1")
+alertcondition(ta.cross(s1, 0), "(Bullish or Bearish) Trend Time Frame 1")
+
+alertcondition(ta.crossover(s2, 0), "Bullish Trend Time Frame 2")
+alertcondition(ta.crossunder(s2, 0), "Bearish Trend Time Frame 2")
+alertcondition(ta.cross(s2, 0), "(Bullish or Bearish) Trend Time Frame 2")
+
+alertcondition(ta.crossover(s3, 0), "Bullish Trend Time Frame 3")
+alertcondition(ta.crossunder(s3, 0), "Bearish Trend Time Frame 3")
+alertcondition(ta.cross(s3, 0), "(Bullish or Bearish) Trend Time Frame 3")
+
+alertcondition(ta.crossover(s4, 0), "Bullish Trend Time Frame 4")
+alertcondition(ta.crossunder(s4, 0), "Bearish Trend Time Frame 4")
+alertcondition(ta.cross(s4, 0), "(Bullish or Bearish) Trend Time Frame 4")
+
+alertcondition(ta.crossover(s5, 0), "Bullish Trend Time Frame 5")
+alertcondition(ta.crossunder(s5, 0), "Bearish Trend Time Frame 5")
+alertcondition(ta.cross(s5, 0), "(Bullish or Bearish) Trend Time Frame 5")
+
+alertcondition(bullEntry, "Bullish Entry")
+alertcondition(bearEntry, "Bearish Entry")
