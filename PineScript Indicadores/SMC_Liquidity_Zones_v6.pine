@@ -1,0 +1,792 @@
+// This Pine Script™ code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// Liquidity Zones module: Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International
+// https://creativecommons.org/licenses/by-nc-sa/4.0/
+// © BigBeluga — Smart Money Concepts + Liquidity Zones (merged & optimized, Pine v6)
+
+//@version=6
+indicator("BigBeluga - SMC + Liquidity Zones", "SMC + Liquidity Zones [1.0.0]",
+     overlay             = true,
+     max_bars_back       = 5000,
+     max_boxes_count     = 500,
+     max_labels_count    = 500,
+     max_lines_count     = 500,
+     max_polylines_count = 100)
+
+//#region ───────────────────────────── INPUTS ─────────────────────────────
+MSG  = "MARKET STRUCTURE"
+VBG  = "VOLUMETRIC ORDER BLOCKS"
+FVGG = "FAIR VALUE GAP"
+LQG  = "LIQUIDITY ZONES"
+
+bool   windowsis      = input.bool(true, "Window", inline = "kla", group = MSG)
+int    mswindow       = input.int(5000, "", tooltip = "Limit market structure calculation to improve memory speed time", group = MSG, inline = "kla", minval = 1000)
+bool   showSwing      = input.bool(true, "Swing", inline = "scss", group = MSG)
+int    swingLimit     = input.int(100, "", tooltip = "[INPUT] Limit swing structure to tot bars back", inline = "scss", group = MSG, minval = 10, maxval = 200)
+color  swingcssup     = input.color(#089981, "", inline = "scss", group = MSG)
+color  swingcssdn     = input.color(#f23645, "", inline = "scss", group = MSG)
+bool   showMapping    = input.bool(false, "Mapping Structure", inline = "mapping", group = MSG)
+string mappingStyle   = input.string("----", "", options = ["⎯⎯⎯⎯", "----"], inline = "mapping", group = MSG)
+color  mappingcss     = input.color(color.silver, "", tooltip = "Display Mapping Structure", inline = "mapping", group = MSG)
+bool   candlecss      = input.bool(false, "Color Candles", tooltip = "Color candle based on trend detection system", group = MSG, inline = "txt")
+string mstext         = input.string("Tiny", "", options = ["Tiny", "Small", "Normal", "Large", "Huge"], inline = "txt", group = MSG)
+string msmode         = input.string("Adjusted Points", "Algorithmic Logic", options = ["Extreme Points", "Adjusted Points"], inline = "node", group = MSG)
+int    mslen          = input.int(5, "", inline = "node", group = MSG, minval = 2)
+bool   buildsweep     = input.bool(true, "Build Sweep (x)", "Build sweep on market structure", "znc", MSG)
+bool   msbubble       = input.bool(true, "Bubbles", tooltip = "Display Circle Bubbles", inline = "bubbles", group = MSG)
+
+bool   obshow         = input.bool(true, "Show Last", tooltip = "Show Last number of orderblock", group = VBG, inline = "obshow")
+int    oblast         = input.int(5, "", group = VBG, inline = "obshow", minval = 0)
+color  obupcs         = input.color(color.new(#089981, 90), "", inline = "obshow", group = VBG)
+color  obdncs         = input.color(color.new(#f23645, 90), "", inline = "obshow", group = VBG)
+bool   obshowactivity = input.bool(true, "Show Buy/Sell Activity", inline = "act", group = VBG, tooltip = "Display internal buy and sell activity")
+color  obactup        = input.color(color.new(#089981, 50), "", inline = "act", group = VBG)
+color  obactdn        = input.color(color.new(#f23645, 50), "", inline = "act", group = VBG)
+bool   obshowbb       = input.bool(false, "Show Breakers", inline = "bb", group = VBG, tooltip = "Display Breakers")
+color  bbup           = input.color(color.new(#089981, 100), "", inline = "bb", group = VBG)
+color  bbdn           = input.color(color.new(#f23645, 100), "", inline = "bb", group = VBG)
+string obmode         = input.string("Length", "Construction", options = ["Length", "Full"], tooltip = "[Length] Use Length to adjust cordinate of the orderblocks\n[Full] Use whole candle body", inline = "atr", group = VBG)
+int    len            = input.int(5, "", inline = "atr", group = VBG, minval = 1)
+string obmiti         = input.string("Close", "Mitigation Method", options = ["Close", "Wick", "Avg"], tooltip = "Mitigation method for when to trigger order blocks", group = VBG)
+string obtxt          = input.string("Normal", "Metric Size", options = ["Tiny", "Small", "Normal", "Large", "Huge", "Auto"], tooltip = "Order block Metrics text size", inline = "obtxt", group = VBG)
+bool   showmetric     = input.bool(true, "Show Metrics", group = VBG)
+bool   showline       = input.bool(true, "Show Mid-Line", group = VBG)
+bool   obOverlap      = input.bool(true, "Hide Overlap", group = VBG, inline = "ov")
+string wichlap        = input.string("Recent", "", options = ["Recent", "Old"], inline = "ov", group = VBG)
+
+bool   fvg_enable     = input.bool(false, "", inline = "1", group = FVGG, tooltip = "Display fair value gap")
+string what_fvg       = input.string("FVG", "", inline = "1", group = FVGG, tooltip = "Display fair value gap", options = ["FVG", "Breakers"])
+int    fvg_num        = input.int(5, "Show Last", inline = "1a", group = FVGG, tooltip = "Number of fvg to show", minval = 0)
+color  fvg_upcss      = input.color(color.new(#089981, 80), "", inline = "1", group = FVGG)
+color  fvg_dncss      = input.color(color.new(#f23645, 80), "", inline = "1", group = FVGG)
+string fvg_src        = input.string("Close", "Mitigation", inline = "3", group = FVGG, tooltip = "[Close] Use the close of the body as trigger\n\n[Wick] Use the extreme point of the body as trigger", options = ["Close", "Wick", "Avg"])
+float  fvgthresh      = input.float(0, "Threshold", tooltip = "Filter out non significative FVG", group = FVGG, inline = "asd", minval = 0, maxval = 2, step = 0.1)
+bool   fvgoverlap     = input.bool(true, "Hide Overlap", "Hide overlapping FVG", group = FVGG)
+bool   fvgline        = input.bool(true, "Show Mid-Line", group = FVGG)
+bool   fvgextend      = input.bool(false, "Extend FVG", group = FVGG)
+bool   dispraid       = input.bool(false, "Display Raids", inline = "raid", group = FVGG)
+
+int    leftBars       = input.int(10, "Length", minval = 3, group = LQG)
+int    qtyPivots      = input.int(10, "Zones Amount", minval = 1, maxval = 50, group = LQG)
+string flt            = input.string("Mid", "Volume Strength Filter", options = ["Low", "Mid", "High"], tooltip = "Filtering Pivots By Volume Strength", group = LQG)
+bool   dynamic        = input.bool(false, "Dynamic Distance", tooltip = "Dynamic Distance from Pivots based on Volume Strength", group = LQG)
+bool   hidePivot      = input.bool(true, "Filtered Pivots", group = LQG)
+color  upper_col      = input.color(#2370a3, "Upper", group = LQG, inline = "L")
+color  lower_col      = input.color(#23a372, "Lower", group = LQG, inline = "L")
+//#endregion
+
+//#region ───────────────────────────── UDT ─────────────────────────────
+type store
+    array<line>  ln
+    array<label> lb
+    array<box>   bx
+
+type structure
+    float  bos
+    float  choch
+    int    loc
+    int    temp
+    int    trend
+    int    start
+    float  main
+    int    xloc
+    string txt = na
+
+type drawms
+    int    x1
+    int    x2
+    float  y
+    string txt
+    color  css
+    string style
+
+type ob
+    bool  bull
+    float top
+    float btm
+    float avg
+    int   loc
+    color css
+    float vol
+    int   dir
+    int   move
+    int   blPOS
+    int   brPOS
+    int   xlocbl
+    int   xlocbr
+    bool  isbb = false
+    int   bbloc
+
+type FVG
+    float top     = na
+    float btm     = na
+    int   loc     = na
+    bool  isbb    = false
+    int   bbloc   = na
+    bool  israid  = false
+    float raidy   = na
+    int   raidloc = na
+    int   raidx2  = na
+    bool  active  = false
+    color raidcs  = na
+
+type liqZone
+    line  ln
+    box   bx
+    float y
+    label lb     = na
+    bool  active = true
+//#endregion
+
+//#region ─────────────────────── SHARED CALCULATIONS ───────────────────────
+var store bin = store.new(array.new<line>(), array.new<label>(), array.new<box>())
+
+// SMC drawings are rebuilt on the last bar
+if barstate.islast
+    for obj in bin.ln
+        obj.delete()
+    for obj in bin.lb
+        obj.delete()
+    for obj in bin.bx
+        obj.delete()
+    bin.ln.clear()
+    bin.lb.clear()
+    bin.bx.clear()
+
+float atr200    = ta.atr(200)               // single ATR for OB, FVG and Liquidity Zones
+float obAtr     = atr200 * len / 5.0
+bool  inWindow  = not windowsis or bar_index > last_bar_index - mswindow
+int   barDt     = time - time[1]
+bool  regularDt = barDt == time[1] - time[2]
+
+// Range break (shared by market structure and mapping)
+var float rngUp = high
+var float rngDn = low
+bool newHigh = high > rngUp
+if newHigh
+    rngUp := high
+    rngDn := low
+bool newLow = low < rngDn
+if newLow
+    rngUp := high
+    rngDn := low
+
+// Pivots
+float msPH      = ta.pivothigh(high, mslen, mslen)
+float msPL      = ta.pivotlow(low, mslen, mslen)
+int   rightBars = leftBars - 2
+float liqPH     = ta.pivothigh(high, leftBars, rightBars)
+float liqPL     = ta.pivotlow(low, leftBars, rightBars)
+//#endregion
+
+//#region ───────────────────────────── UTILITY ─────────────────────────────
+method txSz(string s) =>
+    switch s
+        "Tiny"   => size.tiny
+        "Small"  => size.small
+        "Normal" => size.normal
+        "Large"  => size.large
+        "Huge"   => size.huge
+        => size.auto
+
+method lstyle(string s) => s == "⎯⎯⎯⎯" ? line.style_solid : line.style_dashed
+
+// Mitigation triggers (shared by OB and FVG)
+trigDn(string mode, float lvl, float mid) => mode == "Close" ? math.min(close, open) < lvl : mode == "Wick" ? low  < lvl : low  < mid
+trigUp(string mode, float lvl, float mid) => mode == "Close" ? math.max(close, open) > lvl : mode == "Wick" ? high > lvl : high > mid
+
+isOverlap(float t1, float b1, float t2, float b2) =>
+    (b1 > b2 and b1 < t2) or (t1 < t2 and b1 > b2) or (t1 > t2 and b1 < b2) or (t1 < t2 and t1 > b2)
+
+// Bar offset of the highest high / lowest low within [0, span]
+extremeIdx(bool useMax, int span, bool useOB) =>
+    int   idx = 0
+    float ext = na
+    if not na(span)
+        for i = 0 to span
+            float v = useMax ? high[i] : low[i]
+            if na(ext) or (useMax ? v >= ext : v <= ext)
+                ext := v
+                idx := i
+    if useOB and (useMax ? high[idx + 1] > high[idx] : low[idx + 1] < low[idx])
+        idx += 1
+    idx
+
+findSpan(int loc) =>
+    int d = bar_index - loc
+    d - 1 > 0 ? d - 1 : d
+
+// Removes overlapping elements of tgt against ref.get(0)
+prune(array<ob> tgt, array<ob> ref, int minI, bool loopIdx) =>
+    if tgt.size() > minI and ref.size() > 0
+        for i = tgt.size() - 1 to minI
+            if i < tgt.size() and ref.size() > 0
+                ob s = tgt.get(i)
+                ob c = ref.get(0)
+                if isOverlap(s.top, s.btm, c.top, c.btm)
+                    tgt.remove(loopIdx ? i : 0)
+
+prune(array<FVG> tgt, array<FVG> ref, int minI) =>
+    if tgt.size() > minI and ref.size() > 0
+        for i = tgt.size() - 1 to minI
+            if i < tgt.size() and ref.size() > 0
+                FVG s = tgt.get(i)
+                FVG c = ref.get(0)
+                if isOverlap(s.top, s.btm, c.top, c.btm)
+                    tgt.remove(i)
+//#endregion
+
+//#region ─────────────────────────── ORDER BLOCKS ───────────────────────────
+method newOB(array<ob> block, bool bull, int loc) =>
+    int   idx  = extremeIdx(not bull, findSpan(loc), true)
+    bool  lenM = obmode == "Length"
+    float top  = bull and lenM ? math.min(high[idx], low[idx] + obAtr[idx]) : high[idx]
+    float btm  = not bull and lenM ? math.max(low[idx], high[idx] - obAtr[idx]) : low[idx]
+    block.unshift(ob.new(bull, top, btm, math.avg(top, btm), time[idx], bull ? obupcs : obdncs, volume[idx], close[idx] > open[idx] ? 1 : -1, 1, 1, 1, time[idx]))
+
+method mitigated(array<ob> block) =>
+    if block.size() > 0
+        for i = block.size() - 1 to 0
+            ob b = block.get(i)
+            if not b.isbb
+                if b.bull ? trigDn(obmiti, b.btm, b.avg) : trigUp(obmiti, b.top, b.avg)
+                    b.isbb  := true
+                    b.bbloc := time
+                    if not obshowbb
+                        block.remove(i)
+            else if b.bull ? trigUp(obmiti, b.top, b.avg) : trigDn(obmiti, b.btm, b.avg)
+                block.remove(i)
+
+overlapOB(array<ob> bull, array<ob> bear) =>
+    bool recent = wichlap == "Recent"
+    prune(bull, bull, 1, recent)
+    prune(bear, bear, 1, recent)
+    prune(bull, bear, 0, not recent)
+    prune(bear, bull, 0, not recent)
+
+method umt(ob m) =>
+    if m.dir == 1 ? m.move < 3 : m.move == 3
+        m.blPOS += 1
+    else
+        m.brPOS += 1
+    m.move := m.move == 3 ? 1 : m.move + 1
+    if regularDt
+        m.xlocbl := m.loc + barDt * m.blPOS
+        m.xlocbr := m.loc + barDt * m.brPOS
+
+method display(ob o) =>
+    if not o.isbb
+        bin.bx.unshift(box.new(o.loc, o.top, time, o.btm, border_color = na, bgcolor = o.css, xloc = xloc.bar_time))
+        bin.bx.unshift(box.new(time, o.top, time + 1, o.btm, border_color = na, bgcolor = o.css, xloc = xloc.bar_time, extend = extend.right))
+    else
+        color bb = o.bull ? bbup : bbdn
+        bin.bx.unshift(box.new(o.loc, o.top, o.bbloc, o.btm, border_color = na, bgcolor = o.css, xloc = xloc.bar_time))
+        bin.bx.unshift(box.new(o.bbloc, o.top, time, o.btm, border_color = o.css, border_width = 2, bgcolor = bb, xloc = xloc.bar_time))
+        bin.bx.unshift(box.new(time, o.top, time + 1, o.btm, border_color = o.css, bgcolor = bb, xloc = xloc.bar_time, extend = extend.right))
+    if obshowactivity
+        bin.bx.unshift(box.new(o.loc, o.top, o.xlocbl, o.avg, border_color = na, bgcolor = obactup, xloc = xloc.bar_time))
+        bin.bx.unshift(box.new(o.loc, o.avg, o.xlocbr, o.btm, border_color = na, bgcolor = obactdn, xloc = xloc.bar_time))
+    if showline
+        bin.ln.unshift(line.new(o.loc, o.avg, time, o.avg, xloc.bar_time, color = color.new(o.css, 0), style = line.style_dashed))
+
+showMetrics(array<ob> full) =>
+    int   seq = math.min(oblast - 1, full.size() - 1)
+    float tV  = 0.
+    for j = 0 to seq
+        tV += full.get(j).vol
+    for j = 0 to seq
+        ob o = full.get(j)
+        bin.lb.unshift(label.new(bar_index - 1, o.avg, str.tostring(math.round(o.vol, 3), format.volume) + " (" + str.tostring(math.floor(o.vol / tV * 100)) + "%)",
+             color = #ffffff00, style = label.style_label_left, textcolor = color.new(o.css, 0), size = obtxt.txSz()))
+
+drawOBs(array<ob> block) =>
+    if block.size() > 0
+        for i = 0 to math.min(oblast - 1, block.size() - 1)
+            block.get(i).display()
+        if showmetric
+            showMetrics(block)
+//#endregion
+
+//#region ───────────────────────────── FVG ─────────────────────────────
+method resetRaid(FVG f) =>
+    if f.israid and not f.active
+        f.active  := true
+        f.raidloc := na
+        f.raidx2  := na
+        f.raidy   := na
+        f.raidcs  := #ffffff00
+
+mitFVG(array<FVG> arr, bool bull) =>
+    if arr.size() > 0
+        for i = arr.size() - 1 to 0
+            FVG   f   = arr.get(i)
+            float mid = math.avg(f.top, f.btm)
+            if not f.isbb
+                if bull ? trigDn(fvg_src, f.btm, mid) : trigUp(fvg_src, f.top, mid)
+                    f.isbb  := true
+                    f.bbloc := time
+                    if what_fvg == "FVG"
+                        arr.remove(i)
+            else if what_fvg == "Breakers" and (bull ? trigUp(fvg_src, f.top, mid) : trigDn(fvg_src, f.btm, mid))
+                arr.remove(i)
+
+updRaid(array<FVG> arr, bool bull) =>
+    for f in arr
+        if not f.israid and not f.isbb
+            if bull ? (low < f.top and close > f.top) : (high > f.btm and close < f.btm)
+                f.israid  := true
+                f.raidloc := time
+                f.raidy   := bull ? low : high
+                f.raidcs  := chart.fg_color
+                f.raidx2  := time
+        else if not f.active and not f.isbb
+            if bull ? low <= f.raidy : high >= f.raidy
+                f.active := true
+            f.raidx2 := time
+
+method dispFVG(FVG f, bool bull) =>
+    ext       = fvgextend ? extend.right : extend.none
+    color c1  = bull ? fvg_upcss : fvg_dncss
+    color c2  = bull ? fvg_dncss : fvg_upcss
+    float mid = math.avg(f.top, f.btm)
+    if not f.isbb
+        bin.bx.unshift(box.new(f.loc, f.top, time, f.btm, border_color = na, bgcolor = c1, xloc = xloc.bar_time, extend = ext))
+        if fvgline
+            bin.ln.unshift(line.new(f.loc, mid, time, mid, xloc.bar_time, extend = ext, color = color.new(c1, 0)))
+        if dispraid and not na(f.raidloc)
+            bin.ln.unshift(line.new(f.raidloc, f.raidy, f.raidx2, f.raidy, xloc.bar_time, color = f.raidcs))
+            bin.lb.unshift(label.new(int(math.avg(f.raidloc, f.raidx2)), f.raidy, "x", xloc.bar_time, color = #ffffff00, style = bull ? label.style_label_up : label.style_label_down, textcolor = f.raidcs, size = size.small))
+    else
+        bin.bx.unshift(box.new(f.loc, f.top, f.bbloc, f.btm, border_color = na, bgcolor = c1, xloc = xloc.bar_time))
+        bin.bx.unshift(box.new(f.bbloc, f.top, time, f.btm, border_color = c2, bgcolor = c2, xloc = xloc.bar_time, extend = ext))
+        if fvgline
+            bin.ln.unshift(line.new(f.loc, mid, f.bbloc, mid, xloc.bar_time, color = color.new(c1, 0)))
+            bin.ln.unshift(line.new(f.bbloc, mid, time, mid, xloc.bar_time, extend = ext, color = color.new(c2, 0), style = line.style_dashed))
+
+dFVG() =>
+    var array<FVG> blFVG = array.new<FVG>()
+    var array<FVG> brFVG = array.new<FVG>()
+    bool upfvg = low > high[2] and close[1] > low[1]  + atr200[1] * fvgthresh
+    bool dnfvg = low[2] > high and close[1] < high[1] - atr200[1] * fvgthresh
+
+    if upfvg[1]
+        if blFVG.size() > 0
+            blFVG.get(0).resetRaid()
+        blFVG.unshift(FVG.new(low[1], high[3], time[3]))
+
+    if dnfvg[1]
+        if brFVG.size() > 0
+            brFVG.get(0).resetRaid()
+        brFVG.unshift(FVG.new(low[3], high[1], time[3]))
+
+    mitFVG(blFVG, true)
+    mitFVG(brFVG, false)
+
+    if fvgoverlap
+        prune(blFVG, blFVG, 1)
+        prune(brFVG, brFVG, 1)
+        prune(blFVG, brFVG, 0)
+        prune(brFVG, blFVG, 0)
+
+    if dispraid
+        updRaid(blFVG, true)
+        updRaid(brFVG, false)
+
+    if barstate.islast and fvg_num > 0
+        if blFVG.size() > 0
+            for i = 0 to math.min(fvg_num - 1, blFVG.size() - 1)
+                blFVG.get(i).dispFVG(true)
+        if brFVG.size() > 0
+            for i = 0 to math.min(fvg_num - 1, brFVG.size() - 1)
+                brFVG.get(i).dispFVG(false)
+//#endregion
+
+//#region ───────────────────────── MARKET STRUCTURE ─────────────────────────
+markSweep(array<drawms> arr, float y, string txt, color css) =>
+    drawms dw = arr.get(0)
+    dw.x2    := time
+    dw.style := line.style_dotted
+    dw.txt   := "x"
+    arr.unshift(drawms.new(time, time, y, txt, css, line.style_dashed))
+
+closeLevel(array<drawms> arr) =>
+    drawms dw = arr.get(0)
+    dw.x2    := time
+    dw.style := line.style_solid
+    dw
+
+drawLevels(array<drawms> arr, int limit, string lblStyle) =>
+    if arr.size() > 0
+        for i = 0 to math.min(limit, arr.size() - 1)
+            drawms o = arr.get(i)
+            bin.ln.unshift(line.new(o.x1, o.y, o.x2, o.y, xloc.bar_time, color = o.css, style = o.style))
+            bin.lb.unshift(label.new(int(math.avg(o.x1, o.x2)), o.y, o.txt, xloc.bar_time, color = #ffffff00, style = lblStyle, textcolor = o.css, size = mstext.txSz()))
+            if msbubble
+                bin.lb.unshift(label.new(o.x1, o.y, xloc = xloc.bar_time, color = color.new(o.css, 80), style = label.style_circle, size = size.tiny))
+
+runStructure(color upcss, color dncss, bool draw, int limit) =>
+    var structure     ms   = structure.new(start = 0)
+    var array<ob>     blob = array.new<ob>()
+    var array<ob>     brob = array.new<ob>()
+    var array<drawms> bldw = array.new<drawms>()
+    var array<drawms> brdw = array.new<drawms>()
+    var array<int>    phn  = array.new<int>()
+    var array<int>    pln  = array.new<int>()
+    var array<float>  php  = array.new<float>()
+    var array<float>  plp  = array.new<float>()
+    int loc0 = ms.loc   // OB anchor uses the structure location at bar open
+
+    if not na(msPH)
+        phn.unshift(bar_index - mslen)
+        php.unshift(high[mslen])
+    if not na(msPL)
+        pln.unshift(bar_index - mslen)
+        plp.unshift(low[mslen])
+    if php.size() > 0 and high > php.get(0)
+        php.clear()
+        phn.clear()
+    if plp.size() > 0 and low < plp.get(0)
+        plp.clear()
+        pln.clear()
+
+    if ms.start == 0
+        ms := structure.new(bos = high, choch = low, loc = bar_index, temp = bar_index, trend = 0, start = 1, xloc = bar_index)
+        if draw
+            bldw.unshift(drawms.new(time, time, high, "CHoCH", upcss, line.style_dashed))
+            brdw.unshift(drawms.new(time, time, low , "CHoCH", dncss, line.style_dashed))
+
+    if ms.start == 1
+        switch
+            low <= ms.choch and close >= ms.choch and buildsweep =>
+                ms.choch := low
+                ms.xloc  := bar_index
+                if draw
+                    markSweep(brdw, low, "CHoCH", dncss)
+            high >= ms.bos and close <= ms.bos and buildsweep =>
+                ms.bos  := high
+                ms.xloc := bar_index
+                if draw
+                    markSweep(bldw, high, "CHoCH", upcss)
+            close <= ms.choch =>
+                ms.txt   := "choch"
+                blob.newOB(true, loc0)
+                ms.trend := -1
+                ms.choch := ms.bos
+                ms.bos   := na
+                ms.start := 2
+                ms.loc   := bar_index
+                ms.main  := low
+                ms.temp  := bar_index
+                ms.xloc  := bar_index
+                if draw
+                    closeLevel(brdw)
+            close >= ms.bos =>
+                ms.txt   := "choch"
+                brob.newOB(false, loc0)
+                ms.trend := 1
+                ms.bos   := na
+                ms.start := 2
+                ms.loc   := bar_index
+                ms.main  := high
+                ms.temp  := bar_index
+                ms.xloc  := bar_index
+                if draw
+                    closeLevel(bldw)
+
+    if ms.start == 2
+        if ms.trend == -1
+            if low <= ms.main
+                ms.main := low
+                ms.temp := bar_index
+
+            if bar_index % mslen * 2 == 0 and not na(ms.bos) and msmode == "Adjusted Points" and php.size() > 0 and php.get(0) < ms.choch
+                ms.choch := php.get(0)
+                ms.loc   := phn.get(0)
+                ms.xloc  := phn.get(0)
+                ms.temp  := phn.get(0)
+                if draw
+                    drawms c = bldw.get(0)
+                    c.x1 := time[bar_index - phn.get(0)]
+                    c.x2 := time
+                    c.y  := php.get(0)
+
+            if na(ms.bos) and newHigh and close > open and close[1] > open[1]
+                ms.bos  := ms.main
+                ms.loc  := ms.temp
+                ms.xloc := ms.loc
+                if draw
+                    brdw.unshift(drawms.new(time[bar_index - ms.loc], time, low[bar_index - ms.loc], "BOS", dncss, line.style_dashed))
+
+            if draw
+                if not na(ms.bos)
+                    drawms dw = brdw.get(0)
+                    dw.x2 := time
+                drawms c = bldw.get(0)
+                c.x2 := time
+
+            switch
+                not na(ms.bos) and low <= ms.bos and close >= ms.bos and buildsweep =>
+                    ms.bos  := low
+                    ms.xloc := bar_index
+                    if draw
+                        markSweep(brdw, low, "BOS", dncss)
+                not na(ms.bos) and close <= ms.bos =>
+                    ms.txt := "bos"
+                    brob.newOB(false, loc0)
+                    int id = extremeIdx(true, findSpan(ms.loc), false)
+                    ms.xloc  := bar_index
+                    ms.bos   := na
+                    ms.choch := high[id]
+                    ms.loc   := bar_index - id
+                    if draw
+                        closeLevel(brdw)
+                        drawms c = bldw.get(0)
+                        c.x1 := time[id]
+                        c.x2 := time
+                        c.y  := high[id]
+
+            switch
+                high >= ms.choch and close <= ms.choch and buildsweep =>
+                    ms.choch := high
+                    ms.xloc  := bar_index
+                    if draw
+                        markSweep(bldw, high, "CHoCH", upcss)
+                close >= ms.choch =>
+                    ms.txt := "choch"
+                    blob.newOB(true, loc0)
+                    if na(ms.bos)
+                        ms.choch := low[extremeIdx(false, findSpan(ms.loc), false)]
+                        if draw
+                            brdw.unshift(drawms.new(time[bar_index - ms.temp], time, low, "BOS", dncss, line.style_dashed))
+                    else
+                        ms.choch := ms.bos
+                    ms.bos   := na
+                    ms.main  := high
+                    ms.trend := 1
+                    ms.loc   := bar_index
+                    ms.xloc  := bar_index
+                    ms.temp  := bar_index
+                    if draw
+                        drawms dw = closeLevel(bldw)
+                        dw.txt := "CHoCH"
+                        drawms c = brdw.get(0)
+                        c.x2  := time
+                        c.y   := ms.choch
+                        c.txt := "CHoCH"
+
+        else if ms.trend == 1
+            if high >= ms.main
+                ms.main := high
+                ms.temp := bar_index
+
+            if na(ms.bos) and newLow and close < open and close[1] < open[1]
+                ms.bos  := ms.main
+                ms.loc  := ms.temp
+                ms.xloc := ms.loc
+                if draw
+                    bldw.unshift(drawms.new(time[bar_index - ms.loc], time, high[bar_index - ms.loc], "BOS", upcss, line.style_dashed))
+
+            if bar_index % mslen * 2 == 0 and not na(ms.bos) and msmode == "Adjusted Points" and plp.size() > 0 and plp.get(0) > ms.choch
+                ms.choch := plp.get(0)
+                ms.loc   := pln.get(0)
+                ms.xloc  := pln.get(0)
+                ms.temp  := pln.get(0)
+                if draw
+                    drawms c = brdw.get(0)
+                    c.x1 := time[bar_index - pln.get(0)]
+                    c.x2 := time
+                    c.y  := plp.get(0)
+
+            if draw
+                if not na(ms.bos)
+                    drawms dw = bldw.get(0)
+                    dw.x2 := time
+                drawms c = brdw.get(0)
+                c.x2 := time
+
+            switch
+                not na(ms.bos) and high >= ms.bos and close <= ms.bos and buildsweep =>
+                    ms.bos  := high
+                    ms.xloc := bar_index
+                    if draw
+                        markSweep(bldw, high, "BOS", upcss)
+                not na(ms.bos) and close >= ms.bos =>
+                    ms.txt := "bos"
+                    blob.newOB(true, loc0)
+                    int id = extremeIdx(false, findSpan(ms.loc), false)
+                    ms.xloc  := bar_index
+                    ms.bos   := na
+                    ms.choch := low[id]
+                    ms.loc   := bar_index - id
+                    if draw
+                        closeLevel(bldw)
+                        drawms c = brdw.get(0)
+                        c.x1 := time[id]
+                        c.x2 := time
+                        c.y  := low[id]
+
+            switch
+                low <= ms.choch and close >= ms.choch and buildsweep =>
+                    ms.choch := low
+                    ms.xloc  := bar_index
+                    if draw
+                        markSweep(brdw, low, "CHoCH", dncss)
+                close <= ms.choch =>
+                    ms.txt := "choch"
+                    brob.newOB(false, loc0)
+                    if na(ms.bos)
+                        ms.choch := high[extremeIdx(true, findSpan(ms.loc), false)]
+                        if draw
+                            bldw.unshift(drawms.new(time[bar_index - ms.temp], time, high, "BOS", upcss, line.style_dashed))
+                    else
+                        ms.choch := ms.bos
+                    ms.bos   := na
+                    ms.main  := low
+                    ms.trend := -1
+                    ms.loc   := bar_index
+                    ms.temp  := bar_index
+                    ms.xloc  := bar_index
+                    if draw
+                        drawms dw = closeLevel(brdw)
+                        dw.txt := "CHoCH"
+                        drawms c = bldw.get(0)
+                        c.y   := ms.choch
+                        c.x2  := time
+                        c.txt := "CHoCH"
+
+    if obshow and oblast > 0
+        if barstate.isconfirmed
+            blob.mitigated()
+            brob.mitigated()
+            if obOverlap
+                overlapOB(blob, brob)
+        for m in blob
+            m.umt()
+        for m in brob
+            m.umt()
+        if barstate.islast
+            drawOBs(blob)
+            drawOBs(brob)
+
+    if barstate.islast and draw and bldw.size() > 0 and brdw.size() > 0
+        drawLevels(bldw, limit, label.style_label_down)
+        drawLevels(brdw, limit, label.style_label_up)
+
+    ms
+//#endregion
+
+//#region ───────────────────────────── MAPPING ─────────────────────────────
+mapping() =>
+    var float             point   = na
+    var int               trend   = 0
+    var int               idx     = bar_index
+    var int               sum     = na
+    var int               project = na
+    var array<chart.point> charts = array.new<chart.point>()
+    var line              ln      = na
+    var polyline          pl      = na
+
+    if newHigh
+        if trend == -1
+            int id = extremeIdx(false, bar_index - idx, false)
+            charts.unshift(chart.point.from_time(time[id], low[id]))
+            idx   := bar_index
+            point := low[id]
+            sum   := time[id]
+        project := time
+        trend   := 1
+
+    if newLow
+        if trend == 1
+            int id = extremeIdx(true, bar_index - idx, false)
+            charts.unshift(chart.point.from_time(time[id], high[id]))
+            idx   := bar_index
+            point := high[id]
+            sum   := time[id]
+        project := time
+        trend   := -1
+
+    if barstate.islast
+        ln.delete()
+        pl.delete()
+        ln := line.new(sum, point, project, trend == 1 ? rngUp : rngDn, xloc.bar_time, color = color.red)
+        pl := polyline.new(charts, line_color = mappingcss, xloc = xloc.bar_time, line_style = mappingStyle.lstyle())
+//#endregion
+
+//#region ─────────────────────────── EXECUTION (SMC) ───────────────────────────
+structure ms = na
+if inWindow
+    ms := runStructure(swingcssup, swingcssdn, showSwing, swingLimit)
+
+method darkcss(color c, float f) => color.rgb(color.r(c) * (1 - f), color.g(c) * (1 - f), color.b(c) * (1 - f), 0)
+
+color css = na
+if inWindow
+    css := ms.trend == 1 ? swingcssup : swingcssdn
+    css := ms.txt == "bos" ? css : css.darkcss(0.3)
+barcolor(candlecss ? css : na)
+
+if fvg_enable
+    dFVG()
+
+if showMapping
+    mapping()
+//#endregion
+
+//#region ─────────────────────────── LIQUIDITY ZONES ───────────────────────────
+float avgVol    = ta.sma(volume, rightBars)
+float normVol   = avgVol / ta.stdev(avgVol, 500)
+int   colInt    = math.min(math.round(normVol) * 15, 100)
+int   liqFilter = flt == "Low" ? 1 : flt == "Mid" ? 2 : 3
+bool  volOk     = normVol[rightBars] > liqFilter
+bool  liqHigh   = volOk and not na(liqPH)
+bool  liqLow    = volOk and not na(liqPL)
+
+var array<liqZone> liqZones = array.new<liqZone>()
+
+if liqHigh or liqLow
+    float dist = dynamic ? normVol[rightBars] * atr200[rightBars] / 2 : atr200
+    float base = liqHigh ? high[rightBars] : low[rightBars]
+    float lvl  = liqHigh ? base + dist : base - dist
+    color col  = liqHigh ? upper_col : lower_col
+    color zc   = color.from_gradient(colInt[rightBars], 0, 100, color.new(col, liqHigh ? 60 : 80), color.new(col, 0))
+    int   x1   = bar_index - rightBars
+    liqZones.push(liqZone.new(
+         line.new(x1, lvl, bar_index, lvl, color = zc, width = 2),
+         box.new(x1, math.max(base, lvl), x1 + 8, math.min(base, lvl), border_color = zc, border_width = 2, bgcolor = zc,
+             text = "Volume:\n" + str.tostring(math.round(avgVol[rightBars], 2)), text_color = chart.fg_color, text_size = size.small),
+         lvl))
+    if liqZones.size() > qtyPivots
+        liqZone z = liqZones.shift()
+        z.ln.delete()
+        z.bx.delete()
+        z.lb.delete()
+
+if liqZones.size() > 0 and last_bar_index - bar_index < 1500
+    for z in liqZones
+        if z.active
+            if high > z.y and low < z.y
+                z.active := false
+                z.ln.set_style(line.style_dashed)
+                z.ln.set_width(1)
+                z.bx.set_text("Liquidity\nGrabbed")
+                z.bx.set_border_width(1)
+                z.bx.set_bgcolor(na)
+                z.lb := label.new(bar_index, z.y, "〇", color = color(na), style = label.style_label_center, textcolor = #df1c1c, tooltip = "Claim Liquidity Point")
+            else if z.ln.get_x2() == bar_index
+                z.ln.set_x2(bar_index + 1)
+
+var table tbl = table.new(position.top_right, 2, 2, frame_color = color.gray, frame_width = 1, border_color = color.black, border_width = 1)
+if barstate.islast
+    tbl.cell(0, 0, "Qty", text_color = chart.fg_color)
+    tbl.cell(1, 0, str.tostring(qtyPivots), text_color = chart.fg_color, bgcolor = color.from_gradient(qtyPivots, 1, 50, na, color.new(lower_col, 50)))
+    tbl.cell(0, 1, "Mode:", text_color = chart.fg_color)
+    tbl.cell(1, 1, dynamic ? "Dynamic Mode" : "Simple Mode", text_color = chart.fg_color, bgcolor = dynamic ? color.new(upper_col, 50) : na)
+
+// Filtered pivots
+float phMark = hidePivot and liqHigh ? high[rightBars] : na
+float plMark = hidePivot and liqLow ? low[rightBars] : na
+plotshape(phMark, "", shape.circle, location.absolute, color.new(upper_col, 60), offset = -rightBars, size = size.small, editable = false)
+plotshape(phMark, "", shape.circle, location.absolute, upper_col,                offset = -rightBars, size = size.tiny,  editable = false)
+plotshape(plMark, "", shape.circle, location.absolute, color.new(lower_col, 60), offset = -rightBars, size = size.small, editable = false)
+plotshape(plMark, "", shape.circle, location.absolute, lower_col,                offset = -rightBars, size = size.tiny,  editable = false)
+//#endregion
