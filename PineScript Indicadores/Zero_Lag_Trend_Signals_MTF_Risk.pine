@@ -58,7 +58,7 @@ slMultInput = input.float(1.5, " ├ SL Multiplier ×ATR (Custom)", minval = 0.5
 tp1MultInput = input.float(1.0, " ├ TP1 ×Risk (Custom)", minval = 0.5, maxval = 5.0, step = 0.1, group = GRP_RISK, tooltip = "Un trade es ganador cuando toca TP1. Debe ser menor que TP2.")
 tp2MultInput = input.float(2.0, " ├ TP2 ×Risk (Custom)", minval = 1.0, maxval = 10.0, step = 0.1, group = GRP_RISK, tooltip = "Solo se registra, no cierra el trade.")
 tp3MultInput = input.float(3.0, " └ TP3 ×Risk (Custom)", minval = 1.5, maxval = 15.0, step = 0.1, group = GRP_RISK, tooltip = "Objetivo final; cierra el trade como ganador.")
-useMaFilterInput = input.bool(true, "MA Trend Filter", group = GRP_RISK, tooltip = "Solo permite longs con la vela por encima de la MA filtro y shorts por debajo. No cierra trades abiertos.")
+useMaFilterInput = input.bool(true, "MA Trend Filter", group = GRP_RISK, tooltip = "Con la vela por debajo de la MA filtro no hay señales long (etiquetas, flechas, trades ni alertas); por encima, no hay señales short. Tendencia y bandas no cambian.")
 filterMaTypeInput = input.string("ZLEMA", " ├ Filter MA Type", options = ["ZLEMA", "ALMA", "T3 Tillson", "VIDYA", "KAMA"], group = GRP_RISK, tooltip = "Usa los parámetros ALMA/T3/KAMA de 'MA Settings'.")
 filterMaLenInput = input.int(300, " ├ Filter MA Length", minval = 2, group = GRP_RISK)
 showFilterMaInput = input.bool(true, " └ Show Filter MA", group = GRP_RISK)
@@ -262,13 +262,16 @@ fill(m, upper, (open + close) / 2, zlema + volatility, color.new(red, 90), color
 fill(m, lower, (open + close) / 2, zlema - volatility, color.new(green, 90), color.new(green, 70))
 
 // Señales calculadas una sola vez en cada vela (evita advertencias de consistencia en v6)
-bullTrend = ta.crossover(trend, 0)
-bearTrend = ta.crossunder(trend, 0)
-anyTrend  = ta.cross(trend, 0)
+// El filtro MA oculta las señales del lado contrario (etiquetas, flechas, trades y alertas); la tendencia y las bandas no cambian
+bool bullFlip  = ta.crossover(trend, 0)
+bool bearFlip  = ta.crossunder(trend, 0)
 crossUp   = ta.crossover(close, zlema)
 crossDn   = ta.crossunder(close, zlema)
-bullEntry = crossUp and trend == 1 and trend[1] == 1
-bearEntry = crossDn and trend == -1 and trend[1] == -1
+bullTrend = bullFlip and longAllowed
+bearTrend = bearFlip and shortAllowed
+anyTrend  = bullTrend or bearTrend
+bullEntry = crossUp and trend == 1 and trend[1] == 1 and longAllowed
+bearEntry = crossDn and trend == -1 and trend[1] == -1 and shortAllowed
 
 plotshape(bearTrend ? zlema + volatility : na, "Bearish Trend", shape.labeldown, location.absolute, red, text = "▼", textcolor = chart.fg_color, size = size.small)
 plotshape(bullTrend ? zlema - volatility : na, "Bullish Trend", shape.labelup, location.absolute, green, text = "▲", textcolor = chart.fg_color, size = size.small)
