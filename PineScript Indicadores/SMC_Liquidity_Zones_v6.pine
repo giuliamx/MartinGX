@@ -91,6 +91,12 @@ type structure
     int    xloc
     string txt = na
     int    evt = 0   // 1 BOS up, -1 BOS dn, 2 CHoCH up, -2 CHoCH dn
+    bool   obNewBl   = false
+    bool   obNewBr   = false
+    bool   obTouchBl = false
+    bool   obTouchBr = false
+    bool   obMitBl   = false
+    bool   obMitBr   = false
 
 type drawms
     int    x1
@@ -116,6 +122,7 @@ type ob
     int   xlocbr
     bool  isbb = false
     int   bbloc
+    bool  touched = false
 
 type FVG
     float top     = na
@@ -246,6 +253,7 @@ method newOB(array<ob> block, bool bull, int loc) =>
     block.unshift(ob.new(bull, top, btm, math.avg(top, btm), time[idx], bull ? obupcs : obdncs, volume[idx], close[idx] > open[idx] ? 1 : -1, 1, 1, 1, time[idx]))
 
 method mitigated(array<ob> block) =>
+    bool hit = false
     if block.size() > 0
         for i = block.size() - 1 to 0
             ob b = block.get(i)
@@ -253,10 +261,23 @@ method mitigated(array<ob> block) =>
                 if b.bull ? trigDn(obmiti, b.btm, b.avg) : trigUp(obmiti, b.top, b.avg)
                     b.isbb  := true
                     b.bbloc := time
+                    hit     := true
                     if not obshowbb
                         block.remove(i)
             else if b.bull ? trigUp(obmiti, b.top, b.avg) : trigDn(obmiti, b.btm, b.avg)
                 block.remove(i)
+    hit
+
+// First touch of an active (unmitigated) order block among the last `oblast` shown
+method touch(array<ob> block) =>
+    bool hit = false
+    if block.size() > 0 and oblast > 0
+        for i = 0 to math.min(oblast - 1, block.size() - 1)
+            ob m = block.get(i)
+            if not m.isbb and not m.touched and (m.bull ? low < m.top : high > m.btm)
+                m.touched := true
+                hit       := true
+    hit
 
 overlapOB(array<ob> bull, array<ob> bear) =>
     bool recent = wichlap == "Recent"
@@ -437,6 +458,12 @@ runStructure(color upcss, color dncss, bool draw, int limit) =>
     var array<float>  plp  = array.new<float>()
     int loc0 = ms.loc   // OB anchor uses the structure location at bar open
     ms.evt := 0
+    ms.obNewBl   := false
+    ms.obNewBr   := false
+    ms.obMitBl   := false
+    ms.obMitBr   := false
+    ms.obTouchBl := blob.touch()
+    ms.obTouchBr := brob.touch()
 
     if not na(msPH)
         phn.unshift(bar_index - mslen)
@@ -473,6 +500,7 @@ runStructure(color upcss, color dncss, bool draw, int limit) =>
                 ms.txt   := "choch"
                 ms.evt   := -2
                 blob.newOB(true, loc0)
+                ms.obNewBl := true
                 ms.trend := -1
                 ms.choch := ms.bos
                 ms.bos   := na
@@ -487,6 +515,7 @@ runStructure(color upcss, color dncss, bool draw, int limit) =>
                 ms.txt   := "choch"
                 ms.evt   := 2
                 brob.newOB(false, loc0)
+                ms.obNewBr := true
                 ms.trend := 1
                 ms.bos   := na
                 ms.start := 2
@@ -538,6 +567,7 @@ runStructure(color upcss, color dncss, bool draw, int limit) =>
                     ms.txt := "bos"
                     ms.evt := -1
                     brob.newOB(false, loc0)
+                    ms.obNewBr := true
                     int id = extremeIdx(true, findSpan(ms.loc), false)
                     ms.xloc  := bar_index
                     ms.bos   := na
@@ -560,6 +590,7 @@ runStructure(color upcss, color dncss, bool draw, int limit) =>
                     ms.txt := "choch"
                     ms.evt := 2
                     blob.newOB(true, loc0)
+                    ms.obNewBl := true
                     if na(ms.bos)
                         ms.choch := low[extremeIdx(false, findSpan(ms.loc), false)]
                         if draw
@@ -620,6 +651,7 @@ runStructure(color upcss, color dncss, bool draw, int limit) =>
                     ms.txt := "bos"
                     ms.evt := 1
                     blob.newOB(true, loc0)
+                    ms.obNewBl := true
                     int id = extremeIdx(false, findSpan(ms.loc), false)
                     ms.xloc  := bar_index
                     ms.bos   := na
@@ -642,6 +674,7 @@ runStructure(color upcss, color dncss, bool draw, int limit) =>
                     ms.txt := "choch"
                     ms.evt := -2
                     brob.newOB(false, loc0)
+                    ms.obNewBr := true
                     if na(ms.bos)
                         ms.choch := high[extremeIdx(true, findSpan(ms.loc), false)]
                         if draw
@@ -664,8 +697,8 @@ runStructure(color upcss, color dncss, bool draw, int limit) =>
 
     if obshow and oblast > 0
         if barstate.isconfirmed
-            blob.mitigated()
-            brob.mitigated()
+            ms.obMitBl := blob.mitigated()
+            ms.obMitBr := brob.mitigated()
             if obOverlap
                 overlapOB(blob, brob)
         for m in blob
@@ -808,8 +841,20 @@ plotshape(plMark, "", shape.circle, location.absolute, lower_col,               
 
 //#region ───────────────────────────── ALERTS ─────────────────────────────
 int  msEvt     = 0
+bool obNewBl   = false
+bool obNewBr   = false
+bool obTouchBl = false
+bool obTouchBr = false
+bool obMitBl   = false
+bool obMitBr   = false
 if inWindow
-    msEvt := ms.evt
+    msEvt     := ms.evt
+    obNewBl   := ms.obNewBl
+    obNewBr   := ms.obNewBr
+    obTouchBl := ms.obTouchBl
+    obTouchBr := ms.obTouchBr
+    obMitBl   := ms.obMitBl
+    obMitBr   := ms.obMitBr
 bool bullBOS   = msEvt == 1
 bool bearBOS   = msEvt == -1
 bool bullCHoCH = msEvt == 2
@@ -821,5 +866,11 @@ alertcondition(bullCHoCH, "CHoCH alcista", "CHoCH alcista en {{ticker}} ({{inter
 alertcondition(bearCHoCH, "CHoCH bajista", "CHoCH bajista en {{ticker}} ({{interval}}) - cierre {{close}}")
 alertcondition(liqGrabUp, "Liquidez superior tomada", "Liquidez superior tomada en {{ticker}} ({{interval}}) - precio {{close}}")
 alertcondition(liqGrabDn, "Liquidez inferior tomada", "Liquidez inferior tomada en {{ticker}} ({{interval}}) - precio {{close}}")
-alertcondition(bullBOS or bearBOS or bullCHoCH or bearCHoCH or liqGrabUp or liqGrabDn, "Cualquier evento SMC/Liquidez", "Evento SMC/Liquidez en {{ticker}} ({{interval}}) - precio {{close}}")
+alertcondition(obNewBl,   "Nuevo OB alcista",      "Nuevo Order Block alcista en {{ticker}} ({{interval}}) - cierre {{close}}")
+alertcondition(obNewBr,   "Nuevo OB bajista",      "Nuevo Order Block bajista en {{ticker}} ({{interval}}) - cierre {{close}}")
+alertcondition(obTouchBl, "Precio en OB alcista",  "Precio entra en Order Block alcista en {{ticker}} ({{interval}}) - precio {{close}}")
+alertcondition(obTouchBr, "Precio en OB bajista",  "Precio entra en Order Block bajista en {{ticker}} ({{interval}}) - precio {{close}}")
+alertcondition(obMitBl,   "OB alcista mitigado",   "Order Block alcista mitigado en {{ticker}} ({{interval}}) - cierre {{close}}")
+alertcondition(obMitBr,   "OB bajista mitigado",   "Order Block bajista mitigado en {{ticker}} ({{interval}}) - cierre {{close}}")
+alertcondition(bullBOS or bearBOS or bullCHoCH or bearCHoCH or liqGrabUp or liqGrabDn or obNewBl or obNewBr or obTouchBl or obTouchBr or obMitBl or obMitBr, "Cualquier evento SMC/Liquidez", "Evento SMC/Liquidez en {{ticker}} ({{interval}}) - precio {{close}}")
 //#endregion
