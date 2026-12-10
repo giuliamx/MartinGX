@@ -57,7 +57,7 @@ atrLenRiskInput = input.int(13, "ATR Length", minval = 5, maxval = 50, group = G
 slMultInput = input.float(1.5, " ├ SL Multiplier ×ATR (Custom)", minval = 0.5, maxval = 5.0, step = 0.1, group = GRP_RISK)
 tp1MultInput = input.float(1.0, " ├ TP1 ×Risk (Custom)", minval = 0.5, maxval = 5.0, step = 0.1, group = GRP_RISK, tooltip = "Un trade es ganador cuando toca TP1. Debe ser menor que TP2.")
 tp2MultInput = input.float(2.0, " ├ TP2 ×Risk (Custom)", minval = 1.0, maxval = 10.0, step = 0.1, group = GRP_RISK, tooltip = "Solo se registra, no cierra el trade.")
-tp3MultInput = input.float(3.0, " └ TP3 ×Risk (Custom)", minval = 1.5, maxval = 15.0, step = 0.1, group = GRP_RISK, tooltip = "Objetivo final; cierra el trade como ganador.")
+tp3MultInput = input.float(3.0, " └ TP3 ×Risk (Custom)", minval = 1.5, maxval = 15.0, step = 0.1, group = GRP_RISK, tooltip = "Tercer objetivo; NO cierra el trade: sigue abierto hasta tocar el SL (BE/trailing) o una reversa.")
 useMaFilterInput = input.bool(true, "MA Trend Filter", group = GRP_RISK, tooltip = "Con la vela por debajo de la MA filtro no hay señales long (etiquetas, flechas, trades ni alertas); por encima, no hay señales short. Tendencia y bandas no cambian.")
 filterMaTypeInput = input.string("ZLEMA", " ├ Filter MA Type", options = ["ZLEMA", "ALMA", "T3 Tillson", "VIDYA", "KAMA"], group = GRP_RISK, tooltip = "Usa los parámetros ALMA/T3/KAMA de 'MA Settings'.")
 filterMaLenInput = input.int(300, " ├ Filter MA Length", minval = 2, group = GRP_RISK)
@@ -85,8 +85,8 @@ statsPeriodInput = input.string("All-Time", "Win Rate Period", options = ["24 Ho
 
 webhookInput = input.bool(false, "Webhook JSON Format", group = GRP_RALERT)
 alertEntryInput = input.bool(true, "Alert on Entry", group = GRP_RALERT)
-alertTpInput = input.bool(true, "Alert on TP / Break-Even / Trail", group = GRP_RALERT)
-alertSlInput = input.bool(true, "Alert on SL Hit, TP3 & Reversal", group = GRP_RALERT)
+alertTpInput = input.bool(true, "Alert on TP1/TP2/TP3 / Break-Even / Trail", group = GRP_RALERT)
+alertSlInput = input.bool(true, "Alert on SL Hit & Reversal", group = GRP_RALERT)
 
 [effSLMult, effTP1m, effTP2m, effTP3m] = switch riskPresetInput
     "Conservative" => [2.5, 1.0, 2.0, 4.0]
@@ -359,14 +359,14 @@ bool exitBeActive = beActiveAtBarStart
 bool exitTrailed = slTrailed
 bool displayTp1Reached = tp1Reached
 
-// Cierre: el primer toque de TP en la misma vela tiene prioridad sobre el SL
-bool closeBySl = slHitRaw and not tp1FirstTouch and not tp3FirstTouch
+// Cierre solo por SL (TP3 no cierra). Si TP1 y SL se tocan en la misma vela, TP1 tiene prioridad
+bool closeBySl = slHitRaw and not tp1FirstTouch
 bool evSlHit = closeBySl and activeDir != 0
-bool evTp3Hit = tp3HitRaw and activeDir != 0
+bool evTp3Hit = tp3FirstTouch and activeDir != 0
 bool evTp1Hit = tp1FirstTouch and activeDir != 0
 bool evTp2Hit = tp2FirstTouch and activeDir != 0
 
-if (tp3HitRaw or closeBySl) and activeDir != 0
+if closeBySl and activeDir != 0
     bool tradeWin = tp1Reached
     if tradeWin
         winCount += 1
@@ -621,7 +621,7 @@ if showDashInput and barstate.islast
             r := dashRow(dashTable, r, "SL", slStr, slTrailed ? ENTRY_COLOR : beActive ? BE_COLOR : SL_COLOR, "SL actual. 'BE @' tras TP1; 'Trail @' si lo ajustó la banda.", fs)
             r := dashRow(dashTable, r, "TP1", (tp1Reached ? "✓ " : "") + fmtPrice(activeTP1), tp1Reached ? TP_HIT_COLOR : TP_LABEL_COLOR, "Primer objetivo: tocarlo hace ganador al trade.", fs)
             r := dashRow(dashTable, r, "TP2", (tp2Reached ? "✓ " : "") + fmtPrice(activeTP2), tp2Reached ? TP_HIT_COLOR : TP_LABEL_COLOR, "Segundo objetivo (no cierra el trade).", fs)
-            r := dashRow(dashTable, r, "TP3", (tp3Reached ? "✓ " : "") + fmtPrice(activeTP3), tp3Reached ? TP_HIT_COLOR : TP_LABEL_COLOR, "Objetivo final; cierra el trade.", fs)
+            r := dashRow(dashTable, r, "TP3", (tp3Reached ? "✓ " : "") + fmtPrice(activeTP3), tp3Reached ? TP_HIT_COLOR : TP_LABEL_COLOR, "Tercer objetivo (no cierra el trade; sigue hasta el SL).", fs)
             r := dashRow(dashTable, r, "R:R", str.tostring(effTP1m, "#.#") + "R", rrColor, "Riesgo:Beneficio a TP1.", fs)
             r := dashRow(dashTable, r, "SL Dist", str.tostring(riskPct, "#.##") + "%", riskPctColor, "Distancia entrada–SL en % del precio de entrada.", fs)
             float pnlPts = (close - activeEntry) * activeDir
@@ -646,7 +646,7 @@ if showDashInput and barstate.islast
         color wrCol = pTotal == 0 ? TEXT_MUTED : winRate >= 55.0 ? BULL_TEXT : winRate >= 45.0 ? NEUTRAL_TEXT : BEAR_TEXT
         r := dashDivider(dashTable, r, "— Stats · " + periodTag + " —", fsSub)
         r := dashRow(dashTable, r, "Trades", pTotal > 0 ? str.tostring(pTotal) : "—", pTotal > 0 ? TEXT_COLOR : TEXT_MUTED, "Trades cerrados en el período (se reinicia al recargar).", fs)
-        r := dashRow(dashTable, r, "Wins", pTotal > 0 ? str.tostring(pWins) : "—", pTotal > 0 ? BULL_TEXT : TEXT_MUTED, "TP3, stop en BE tras TP1, o reversa tras TP1.", fs)
+        r := dashRow(dashTable, r, "Wins", pTotal > 0 ? str.tostring(pWins) : "—", pTotal > 0 ? BULL_TEXT : TEXT_MUTED, "Stop (BE/trailing) o reversa después de tocar TP1.", fs)
         r := dashRow(dashTable, r, "Losses", pTotal > 0 ? str.tostring(pLosses) : "—", pTotal > 0 ? BEAR_TEXT : TEXT_MUTED, "SL o reversa antes de TP1.", fs)
         r := dashRow(dashTable, r, "Win Rate", dashWR, wrCol, "Un trade es WIN cuando toca TP1. Conflictos TP/SL en la misma vela se resuelven a favor del TP.", fs)
         r := dashRow(dashTable, r, "Form", formStr == "" ? "—" : formStr, formStr == "" ? TEXT_MUTED : TEXT_COLOR, "▰ = win · ▱ = loss (más reciente a la derecha).", fs)
@@ -672,8 +672,8 @@ if evTp1Hit and alertTpInput
     alert(webhookInput ? jsonHead("tp1", "tp", exitDir, exitId) + ',"level":' + jNum(exitTP1) + '}' : "🎯 TP1 HIT | " + tick + " | TP1: " + fmtPrice(exitTP1) + " | Entry: " + fmtPrice(exitEntry), alert.freq_once_per_bar_close)
 if evTp2Hit and alertTpInput
     alert(webhookInput ? jsonHead("tp2", "tp", exitDir, exitId) + ',"level":' + jNum(exitTP2) + '}' : "🎯🎯 TP2 HIT | " + tick + " | TP2: " + fmtPrice(exitTP2) + " | Entry: " + fmtPrice(exitEntry), alert.freq_once_per_bar_close)
-if evTp3Hit and alertSlInput
-    alert(webhookInput ? jsonHead("tp3", "close", exitDir, exitId) + ',"level":' + jNum(exitTP3) + ',"result":"win"}' : "🏆 TP3 HIT | " + tick + " | Entry: " + fmtPrice(exitEntry) + " | TP3: " + fmtPrice(exitTP3), alert.freq_once_per_bar_close)
+if evTp3Hit and alertTpInput
+    alert(webhookInput ? jsonHead("tp3", "tp", exitDir, exitId) + ',"level":' + jNum(exitTP3) + '}' : "🏆 TP3 HIT | " + tick + " | TP3: " + fmtPrice(exitTP3) + " | Entry: " + fmtPrice(exitEntry) + " | Trade sigue abierto hasta el SL", alert.freq_once_per_bar_close)
 if evSlHit and alertSlInput
     string stopText = exitTrailed ? "🔒 TRAIL STOP-OUT | " : exitBeActive ? "🛡️ BE STOP-OUT | " : "🛑 SL HIT | "
     alert(webhookInput ? jsonHead("sl", "close", exitDir, exitId) + ',"level":' + jNum(hitSL) + ',"result":"' + (displayTp1Reached ? "win" : "loss") + '"}' : stopText + tick + " | Entry: " + fmtPrice(hitEntry) + " | SL: " + fmtPrice(hitSL) + " | " + (displayTp1Reached ? "Win" : "Loss"), alert.freq_once_per_bar_close)
