@@ -58,6 +58,7 @@ slMultInput = input.float(1.5, " ├ SL Multiplier ×ATR (Custom)", minval = 0.5
 tp1MultInput = input.float(1.0, " ├ TP1 ×Risk (Custom)", minval = 0.5, maxval = 5.0, step = 0.1, group = GRP_RISK, tooltip = "Un trade es ganador cuando toca TP1. Debe ser menor que TP2.")
 tp2MultInput = input.float(2.0, " ├ TP2 ×Risk (Custom)", minval = 1.0, maxval = 10.0, step = 0.1, group = GRP_RISK, tooltip = "Solo se registra, no cierra el trade.")
 tp3MultInput = input.float(3.0, " └ TP3 ×Risk (Custom)", minval = 1.5, maxval = 15.0, step = 0.1, group = GRP_RISK, tooltip = "Tercer objetivo; NO cierra el trade: sigue abierto hasta tocar el SL (BE/trailing) o una reversa.")
+slConfBarsInput = input.int(2, "SL Confirmation Bars", minval = 1, group = GRP_RISK, tooltip = "Velas consecutivas que deben tocar el SL (mecha, apertura o cierre más allá del nivel) para cerrar el trade. 1 = cierre al primer toque.")
 useMaFilterInput = input.bool(true, "MA Trend Filter", group = GRP_RISK, tooltip = "Con la vela por debajo de la MA filtro no hay señales long (etiquetas, flechas, trades ni alertas); por encima, no hay señales short. Tendencia y bandas no cambian.")
 filterMaTypeInput = input.string("ZLEMA", " ├ Filter MA Type", options = ["ZLEMA", "ALMA", "T3 Tillson", "VIDYA", "KAMA"], group = GRP_RISK, tooltip = "Usa los parámetros ALMA/T3/KAMA de 'MA Settings'.")
 filterMaLenInput = input.int(300, " ├ Filter MA Length", minval = 2, group = GRP_RISK)
@@ -323,7 +324,11 @@ bool beActiveAtBarStart = beActive
 float effectiveSL = activeSL
 
 bool canCheckHit = activeDir != 0 and not na(entryBarIdx) and bar_index > entryBarIdx and barstate.isconfirmed
-bool slHitRaw = canCheckHit and (activeDir == 1 ? low <= effectiveSL : high >= effectiveSL)
+// SL confirmado: N velas consecutivas tocan el SL (mecha, apertura o cierre más allá del nivel)
+bool slTouch = canCheckHit and (activeDir == 1 ? low <= effectiveSL : high >= effectiveSL)
+var int slTouchCount = 0
+slTouchCount := slTouch ? slTouchCount + 1 : 0
+bool slHitRaw = slTouch and slTouchCount >= slConfBarsInput
 bool tp1HitRaw = canCheckHit and (activeDir == 1 ? high >= activeTP1 : low <= activeTP1)
 bool tp2HitRaw = canCheckHit and (activeDir == 1 ? high >= activeTP2 : low <= activeTP2)
 bool tp3HitRaw = canCheckHit and (activeDir == 1 ? high >= activeTP3 : low <= activeTP3)
@@ -470,6 +475,8 @@ if sigDir == -1 and activeDir == 0 and riskAtr > 0 and shortAllowed
         evShortEntry := true
 
 bool evAnyEntry = evLongEntry or evShortEntry
+if evAnyEntry
+    slTouchCount := 0
 
 // ══════════════════════════════════════════════════════════
 // SL / TP LINES & LABELS
