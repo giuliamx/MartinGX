@@ -90,6 +90,7 @@ type structure
     float  main
     int    xloc
     string txt = na
+    int    evt = 0   // 1 BOS up, -1 BOS dn, 2 CHoCH up, -2 CHoCH dn
 
 type drawms
     int    x1
@@ -135,6 +136,7 @@ type liqZone
     float y
     label lb     = na
     bool  active = true
+    bool  up     = false
 //#endregion
 
 //#region ─────────────────────── SHARED CALCULATIONS ───────────────────────
@@ -434,6 +436,7 @@ runStructure(color upcss, color dncss, bool draw, int limit) =>
     var array<float>  php  = array.new<float>()
     var array<float>  plp  = array.new<float>()
     int loc0 = ms.loc   // OB anchor uses the structure location at bar open
+    ms.evt := 0
 
     if not na(msPH)
         phn.unshift(bar_index - mslen)
@@ -468,6 +471,7 @@ runStructure(color upcss, color dncss, bool draw, int limit) =>
                     markSweep(bldw, high, "CHoCH", upcss)
             close <= ms.choch =>
                 ms.txt   := "choch"
+                ms.evt   := -2
                 blob.newOB(true, loc0)
                 ms.trend := -1
                 ms.choch := ms.bos
@@ -481,6 +485,7 @@ runStructure(color upcss, color dncss, bool draw, int limit) =>
                     closeLevel(brdw)
             close >= ms.bos =>
                 ms.txt   := "choch"
+                ms.evt   := 2
                 brob.newOB(false, loc0)
                 ms.trend := 1
                 ms.bos   := na
@@ -531,6 +536,7 @@ runStructure(color upcss, color dncss, bool draw, int limit) =>
                         markSweep(brdw, low, "BOS", dncss)
                 not na(ms.bos) and close <= ms.bos =>
                     ms.txt := "bos"
+                    ms.evt := -1
                     brob.newOB(false, loc0)
                     int id = extremeIdx(true, findSpan(ms.loc), false)
                     ms.xloc  := bar_index
@@ -552,6 +558,7 @@ runStructure(color upcss, color dncss, bool draw, int limit) =>
                         markSweep(bldw, high, "CHoCH", upcss)
                 close >= ms.choch =>
                     ms.txt := "choch"
+                    ms.evt := 2
                     blob.newOB(true, loc0)
                     if na(ms.bos)
                         ms.choch := low[extremeIdx(false, findSpan(ms.loc), false)]
@@ -611,6 +618,7 @@ runStructure(color upcss, color dncss, bool draw, int limit) =>
                         markSweep(bldw, high, "BOS", upcss)
                 not na(ms.bos) and close >= ms.bos =>
                     ms.txt := "bos"
+                    ms.evt := 1
                     blob.newOB(true, loc0)
                     int id = extremeIdx(false, findSpan(ms.loc), false)
                     ms.xloc  := bar_index
@@ -632,6 +640,7 @@ runStructure(color upcss, color dncss, bool draw, int limit) =>
                         markSweep(brdw, low, "CHoCH", dncss)
                 close <= ms.choch =>
                     ms.txt := "choch"
+                    ms.evt := -2
                     brob.newOB(false, loc0)
                     if na(ms.bos)
                         ms.choch := high[extremeIdx(true, findSpan(ms.loc), false)]
@@ -754,18 +763,24 @@ if liqHigh or liqLow
          line.new(x1, lvl, bar_index, lvl, color = zc, width = 2),
          box.new(x1, math.max(base, lvl), x1 + 8, math.min(base, lvl), border_color = zc, border_width = 2, bgcolor = zc,
              text = "Volume:\n" + str.tostring(math.round(avgVol[rightBars], 2)), text_color = chart.fg_color, text_size = size.small),
-         lvl))
+         lvl, up = liqHigh))
     if liqZones.size() > qtyPivots
         liqZone z = liqZones.shift()
         z.ln.delete()
         z.bx.delete()
         z.lb.delete()
 
+bool liqGrabUp = false
+bool liqGrabDn = false
 if liqZones.size() > 0 and last_bar_index - bar_index < 1500
     for z in liqZones
         if z.active
             if high > z.y and low < z.y
                 z.active := false
+                if z.up
+                    liqGrabUp := true
+                else
+                    liqGrabDn := true
                 z.ln.set_style(line.style_dashed)
                 z.ln.set_width(1)
                 z.bx.set_text("Liquidity\nGrabbed")
@@ -789,4 +804,22 @@ plotshape(phMark, "", shape.circle, location.absolute, color.new(upper_col, 60),
 plotshape(phMark, "", shape.circle, location.absolute, upper_col,                offset = -rightBars, size = size.tiny,  editable = false)
 plotshape(plMark, "", shape.circle, location.absolute, color.new(lower_col, 60), offset = -rightBars, size = size.small, editable = false)
 plotshape(plMark, "", shape.circle, location.absolute, lower_col,                offset = -rightBars, size = size.tiny,  editable = false)
+//#endregion
+
+//#region ───────────────────────────── ALERTS ─────────────────────────────
+int  msEvt     = 0
+if inWindow
+    msEvt := ms.evt
+bool bullBOS   = msEvt == 1
+bool bearBOS   = msEvt == -1
+bool bullCHoCH = msEvt == 2
+bool bearCHoCH = msEvt == -2
+
+alertcondition(bullBOS,   "BOS alcista",   "BOS alcista en {{ticker}} ({{interval}}) - cierre {{close}}")
+alertcondition(bearBOS,   "BOS bajista",   "BOS bajista en {{ticker}} ({{interval}}) - cierre {{close}}")
+alertcondition(bullCHoCH, "CHoCH alcista", "CHoCH alcista en {{ticker}} ({{interval}}) - cierre {{close}}")
+alertcondition(bearCHoCH, "CHoCH bajista", "CHoCH bajista en {{ticker}} ({{interval}}) - cierre {{close}}")
+alertcondition(liqGrabUp, "Liquidez superior tomada", "Liquidez superior tomada en {{ticker}} ({{interval}}) - precio {{close}}")
+alertcondition(liqGrabDn, "Liquidez inferior tomada", "Liquidez inferior tomada en {{ticker}} ({{interval}}) - precio {{close}}")
+alertcondition(bullBOS or bearBOS or bullCHoCH or bearCHoCH or liqGrabUp or liqGrabDn, "Cualquier evento SMC/Liquidez", "Evento SMC/Liquidez en {{ticker}} ({{interval}}) - precio {{close}}")
 //#endregion
