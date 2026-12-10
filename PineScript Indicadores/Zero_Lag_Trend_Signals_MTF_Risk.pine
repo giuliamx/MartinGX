@@ -58,6 +58,10 @@ slMultInput = input.float(1.5, " ├ SL Multiplier ×ATR (Custom)", minval = 0.5
 tp1MultInput = input.float(1.0, " ├ TP1 ×Risk (Custom)", minval = 0.5, maxval = 5.0, step = 0.1, group = GRP_RISK, tooltip = "Un trade es ganador cuando toca TP1. Debe ser menor que TP2.")
 tp2MultInput = input.float(2.0, " ├ TP2 ×Risk (Custom)", minval = 1.0, maxval = 10.0, step = 0.1, group = GRP_RISK, tooltip = "Solo se registra, no cierra el trade.")
 tp3MultInput = input.float(3.0, " └ TP3 ×Risk (Custom)", minval = 1.5, maxval = 15.0, step = 0.1, group = GRP_RISK, tooltip = "Objetivo final; cierra el trade como ganador.")
+useMaFilterInput = input.bool(true, "MA Trend Filter", group = GRP_RISK, tooltip = "Solo permite longs con la vela por encima de la MA filtro y shorts por debajo. No cierra trades abiertos.")
+filterMaTypeInput = input.string("ZLEMA", " ├ Filter MA Type", options = ["ZLEMA", "ALMA", "T3 Tillson", "VIDYA", "KAMA"], group = GRP_RISK, tooltip = "Usa los parámetros ALMA/T3/KAMA de 'MA Settings'.")
+filterMaLenInput = input.int(300, " ├ Filter MA Length", minval = 2, group = GRP_RISK)
+showFilterMaInput = input.bool(true, " └ Show Filter MA", group = GRP_RISK)
 beInput = input.bool(true, "Break-Even After TP1", group = GRP_RISK, tooltip = "Mueve el SL a la entrada al tocar TP1. Un stop en BE después de TP1 cuenta como ganador.")
 trailStopInput = input.bool(false, "Trail Stop with Band", group = GRP_RISK, tooltip = "Tras la entrada, el SL sigue la banda de volatilidad en cada vela cerrada. Solo se ajusta, nunca se afloja.")
 showSlTpInput = input.bool(true, "Show SL/TP Lines", group = GRP_RISK)
@@ -179,46 +183,51 @@ dashDivider(table tb, int r, string txt, string fs) =>
     table.merge_cells(tb, 0, r, 1, r)
     r + 1
 
-lag = math.floor((length - 1) / 2)
-
-// ZLEMA
-maZlema = ta.ema(src + (src - src[lag]), length)
-
-// ALMA
-maAlma = ta.alma(src, length, almaOffset, almaSigma)
-
-// T3 Tillson
-t3a = t3Factor
-e1 = ta.ema(src, length)
-e2 = ta.ema(e1, length)
-e3 = ta.ema(e2, length)
-e4 = ta.ema(e3, length)
-e5 = ta.ema(e4, length)
-e6 = ta.ema(e5, length)
-maT3 = -math.pow(t3a, 3) * e6 + (3 * math.pow(t3a, 2) + 3 * math.pow(t3a, 3)) * e5 + (-6 * math.pow(t3a, 2) - 3 * t3a - 3 * math.pow(t3a, 3)) * e4 + (1 + 3 * t3a + math.pow(t3a, 3) + 3 * math.pow(t3a, 2)) * e3
-
-// VIDYA (Variable Index Dynamic Average, CMO-based)
-vAlpha = 2.0 / (length + 1)
-vK = nz(math.abs(ta.cmo(src, length)) / 100)
-var float maVidya = na
-maVidya := vAlpha * vK * src + (1 - vAlpha * vK) * nz(maVidya[1], src)
-
-// KAMA
-kNoise  = math.sum(math.abs(ta.change(src)), length)
-kER     = kNoise != 0 ? nz(math.abs(src - src[length]) / kNoise) : 0.0
 kFastSC = 2.0 / (kamaFast + 1)
 kSlowSC = 2.0 / (kamaSlow + 1)
-kSC     = math.pow(kER * (kFastSC - kSlowSC) + kSlowSC, 2)
-var float maKama = na
-maKama := nz(maKama[1], src) + kSC * (src - nz(maKama[1], src))
+
+// Calcula la MA elegida (ZLEMA, ALMA, T3 Tillson, VIDYA, KAMA); cada llamada mantiene su propio estado
+maCalc(string type, float s, int len) =>
+    // ZLEMA
+    int lg = math.floor((len - 1) / 2)
+    float zl = ta.ema(s + (s - s[lg]), len)
+    // ALMA
+    float al = ta.alma(s, len, almaOffset, almaSigma)
+    // T3 Tillson
+    float a = t3Factor
+    float x1 = ta.ema(s, len)
+    float x2 = ta.ema(x1, len)
+    float x3 = ta.ema(x2, len)
+    float x4 = ta.ema(x3, len)
+    float x5 = ta.ema(x4, len)
+    float x6 = ta.ema(x5, len)
+    float t3v = -math.pow(a, 3) * x6 + (3 * math.pow(a, 2) + 3 * math.pow(a, 3)) * x5 + (-6 * math.pow(a, 2) - 3 * a - 3 * math.pow(a, 3)) * x4 + (1 + 3 * a + math.pow(a, 3) + 3 * math.pow(a, 2)) * x3
+    // VIDYA (CMO-based)
+    float vAlpha = 2.0 / (len + 1)
+    float vK = nz(math.abs(ta.cmo(s, len)) / 100)
+    var float vi = na
+    vi := vAlpha * vK * s + (1 - vAlpha * vK) * nz(vi[1], s)
+    // KAMA
+    float kNoise = math.sum(math.abs(ta.change(s)), len)
+    float kER = kNoise != 0 ? nz(math.abs(s - s[len]) / kNoise) : 0.0
+    float kSC = math.pow(kER * (kFastSC - kSlowSC) + kSlowSC, 2)
+    var float ka = na
+    ka := nz(ka[1], s) + kSC * (s - nz(ka[1], s))
+    switch type
+        "ALMA"       => al
+        "T3 Tillson" => t3v
+        "VIDYA"      => vi
+        "KAMA"       => ka
+        => zl
 
 // Basis seleccionada (se mantiene el nombre "zlema" para no alterar el resto del script)
-zlema = switch maType
-    "ALMA"       => maAlma
-    "T3 Tillson" => maT3
-    "VIDYA"      => maVidya
-    "KAMA"       => maKama
-    => maZlema
+zlema = maCalc(maType, src, length)
+
+// MA filtro (independiente): solo longs por encima, solo shorts por debajo
+filterMa = maCalc(filterMaTypeInput, close, filterMaLenInput)
+bool longAllowed = not useMaFilterInput or (not na(filterMa) and close > filterMa)
+bool shortAllowed = not useMaFilterInput or (not na(filterMa) and close < filterMa)
+plot(useMaFilterInput and showFilterMaInput ? filterMa : na, "Filter MA", color = NEUTRAL_TEXT, linewidth = 2)
 
 volatility = ta.highest(ta.atr(volLength), volLength * 3) * mult
 
@@ -379,7 +388,8 @@ if (tp3HitRaw or closeBySl) and activeDir != 0
 bool evTrailMove = false
 if trailStopInput and activeDir != 0 and activeDir == trend and barstate.isconfirmed and bar_index > entryBarIdx and not na(bandTrail)
     float trailSL = activeDir == 1 ? math.max(activeSL, bandTrail) : math.min(activeSL, bandTrail)
-    if trailSL != activeSL
+    bool trailValid = activeDir == 1 ? trailSL < close : trailSL > close
+    if trailValid and trailSL != activeSL
         activeSL := trailSL
         slTrailed := true
         evTrailMove := true
@@ -426,7 +436,7 @@ if (sigDir == -1 and activeDir == 1) or (sigDir == 1 and activeDir == -1)
 // ── Entradas ──
 bool evLongEntry = false
 bool evShortEntry = false
-if sigDir == 1 and activeDir == 0 and riskAtr > 0
+if sigDir == 1 and activeDir == 0 and riskAtr > 0 and longAllowed
     float slLong = slModeInput == SL_ATR ? close - slDistance : slModeInput == SL_WICK ? math.min(low - riskAtr * WICK_BUFFER_ATR, close - riskAtr * WICK_MIN_ATR) : math.min(dnBand, close - riskAtr * WICK_MIN_ATR)
     float riskLong = close - slLong
     if riskLong > 0
@@ -441,7 +451,7 @@ if sigDir == 1 and activeDir == 0 and riskAtr > 0
         tradeId := time
         evLongEntry := true
 
-if sigDir == -1 and activeDir == 0 and riskAtr > 0
+if sigDir == -1 and activeDir == 0 and riskAtr > 0 and shortAllowed
     float slShort = slModeInput == SL_ATR ? close + slDistance : slModeInput == SL_WICK ? math.max(high + riskAtr * WICK_BUFFER_ATR, close + riskAtr * WICK_MIN_ATR) : math.max(upBand, close + riskAtr * WICK_MIN_ATR)
     float riskShort = slShort - close
     if riskShort > 0
@@ -579,7 +589,7 @@ if showDashInput and barstate.islast
     int tradeRows = showTradeSecInput ? (activeDir != 0 ? 10 : 2) : 0
     int statsRows = showStatsSecInput ? 6 : 0
     int mtfRows = showMtfSecInput ? 6 : 0
-    int totalRows = 4 + tradeRows + statsRows + mtfRows
+    int totalRows = 5 + tradeRows + statsRows + mtfRows
     if not na(dashTable)
         table.delete(dashTable)
     dashTable := table.new(dashPos, 2, totalRows, bgcolor = TABLE_BG, border_color = TABLE_BORDER, border_width = 1, frame_color = TABLE_BORDER, frame_width = 1)
@@ -593,6 +603,9 @@ if showDashInput and barstate.islast
     color posCol = activeDir == 1 ? BULL_TEXT : activeDir == -1 ? BEAR_TEXT : TEXT_MUTED
     string lastStr = lastSigDir == 0 ? "—" : (lastSigDir == 1 ? "Long" : "Short") + " (" + str.tostring(bar_index - nz(lastSigBar, bar_index)) + " bars)"
     r := dashRow(dashTable, r, "Position", posStr, posCol, "Estado del motor de trades: posición abierta o flat.", fs)
+    string filtStr = not useMaFilterInput ? "Off" : longAllowed ? "Longs only" : shortAllowed ? "Shorts only" : "No trades"
+    color filtCol = not useMaFilterInput ? TEXT_MUTED : longAllowed ? BULL_TEXT : shortAllowed ? BEAR_TEXT : NEUTRAL_TEXT
+    r := dashRow(dashTable, r, "MA Filter", filtStr, filtCol, "Filtro " + filterMaTypeInput + " " + str.tostring(filterMaLenInput) + ": longs sobre la MA, shorts debajo.", fs)
     r := dashRow(dashTable, r, "Last Signal", lastStr, lastSigDir == 1 ? BULL_TEXT : lastSigDir == -1 ? BEAR_TEXT : TEXT_MUTED, "Última señal confirmada (velas atrás).", fs)
     if showTradeSecInput
         r := dashDivider(dashTable, r, "— Trade —", fsSub)
@@ -636,11 +649,11 @@ if showDashInput and barstate.islast
         r := dashRow(dashTable, r, "Form", formStr == "" ? "—" : formStr, formStr == "" ? TEXT_MUTED : TEXT_COLOR, "▰ = win · ▱ = loss (más reciente a la derecha).", fs)
     if showMtfSecInput
         r := dashDivider(dashTable, r, "— MTF Trend —", fsSub)
-        r := dashRow(dashTable, r, tfLabel(t1), s1 == 1 ? "Bullish" : "Bearish", s1 == 1 ? BULL_TEXT : BEAR_TEXT, "Tendencia en " + t1, fs)
-        r := dashRow(dashTable, r, tfLabel(t2), s2 == 1 ? "Bullish" : "Bearish", s2 == 1 ? BULL_TEXT : BEAR_TEXT, "Tendencia en " + t2, fs)
-        r := dashRow(dashTable, r, tfLabel(t3), s3 == 1 ? "Bullish" : "Bearish", s3 == 1 ? BULL_TEXT : BEAR_TEXT, "Tendencia en " + t3, fs)
-        r := dashRow(dashTable, r, tfLabel(t4), s4 == 1 ? "Bullish" : "Bearish", s4 == 1 ? BULL_TEXT : BEAR_TEXT, "Tendencia en " + t4, fs)
-        r := dashRow(dashTable, r, tfLabel(t5), s5 == 1 ? "Bullish" : "Bearish", s5 == 1 ? BULL_TEXT : BEAR_TEXT, "Tendencia en " + t5, fs)
+        r := dashRow(dashTable, r, tfLabel(t1), s1 == 1 ? "Bullish" : s1 == -1 ? "Bearish" : "Neutral", s1 == 1 ? BULL_TEXT : s1 == -1 ? BEAR_TEXT : TEXT_MUTED, "Tendencia en " + t1, fs)
+        r := dashRow(dashTable, r, tfLabel(t2), s2 == 1 ? "Bullish" : s2 == -1 ? "Bearish" : "Neutral", s2 == 1 ? BULL_TEXT : s2 == -1 ? BEAR_TEXT : TEXT_MUTED, "Tendencia en " + t2, fs)
+        r := dashRow(dashTable, r, tfLabel(t3), s3 == 1 ? "Bullish" : s3 == -1 ? "Bearish" : "Neutral", s3 == 1 ? BULL_TEXT : s3 == -1 ? BEAR_TEXT : TEXT_MUTED, "Tendencia en " + t3, fs)
+        r := dashRow(dashTable, r, tfLabel(t4), s4 == 1 ? "Bullish" : s4 == -1 ? "Bearish" : "Neutral", s4 == 1 ? BULL_TEXT : s4 == -1 ? BEAR_TEXT : TEXT_MUTED, "Tendencia en " + t4, fs)
+        r := dashRow(dashTable, r, tfLabel(t5), s5 == 1 ? "Bullish" : s5 == -1 ? "Bearish" : "Neutral", s5 == 1 ? BULL_TEXT : s5 == -1 ? BEAR_TEXT : TEXT_MUTED, "Tendencia en " + t5, fs)
     table.cell(dashTable, 0, r, "SL " + slModeInput + " · " + riskPresetInput, text_color = TEXT_MUTED, bgcolor = TABLE_BG, text_size = fsSub, text_halign = text.align_center)
     table.merge_cells(dashTable, 0, r, 1, r)
 
@@ -695,6 +708,3 @@ alertcondition(ta.cross(s4, 0), "(Bullish or Bearish) Trend Time Frame 4")
 alertcondition(ta.crossover(s5, 0), "Bullish Trend Time Frame 5")
 alertcondition(ta.crossunder(s5, 0), "Bearish Trend Time Frame 5")
 alertcondition(ta.cross(s5, 0), "(Bullish or Bearish) Trend Time Frame 5")
-
-alertcondition(bullEntry, "Bullish Entry")
-alertcondition(bearEntry, "Bearish Entry")
