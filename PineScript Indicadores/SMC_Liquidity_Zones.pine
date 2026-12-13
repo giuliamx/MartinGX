@@ -10,8 +10,11 @@
 // v1.2.0 — Dos bloques de Order Blocks independientes con timeframe seleccionable (MTF sin repintado),
 //          motor de OB separado de la estructura dibujada, corrección de lógica (OB invertido inicial,
 //          solapamiento, límite de memoria y de búsqueda)
+// v1.3.0 — Dos bloques de Liquidity Zones independientes con timeframe seleccionable (zonas HTF visibles en LTF,
+//          sin repintado); mitigación/breakers de OB HTF evaluados con velas HTF cerradas (los OB mitigados
+//          en 4H se siguen viendo en 15m igual que en 4H); detección de velas de impulso (verde/rojo)
 //@version=6
-indicator("SMC + Liquidity Zones", "SMC + Liquidity Zones [1.2.4]",
+indicator("SMC + Liquidity Zones", "SMC + Liquidity Zones [1.3.0]",
      overlay             = true,
      max_bars_back       = 5000,
      max_boxes_count     = 500,
@@ -26,7 +29,9 @@ VB2  = "ORDER BLOCKS · BLOQUE 2"
 VBC  = "ORDER BLOCKS · AJUSTES COMUNES"
 OBQ  = "ORDER BLOCK QUALITY (NUEVO)"
 FVGG = "FAIR VALUE GAP"
-LQG  = "LIQUIDITY ZONES"
+LQG  = "LIQUIDITY ZONES · BLOQUE 1"
+LQ2  = "LIQUIDITY ZONES · BLOQUE 2"
+IMPG = "VELAS DE IMPULSO"
 
 bool   windowsis      = input.bool(true, "Window", inline = "kla", group = MSG)
 int    mswindow       = input.int(5000, "", tooltip = "Limit market structure calculation to improve memory speed time", group = MSG, inline = "kla", minval = 1000)
@@ -97,6 +102,8 @@ bool   fvgline        = input.bool(true, "Show Mid-Line", group = FVGG)
 bool   fvgextend      = input.bool(false, "Extend FVG", group = FVGG)
 bool   dispraid       = input.bool(false, "Display Raids", inline = "raid", group = FVGG)
 
+bool   liqShow        = input.bool(true, "Mostrar", group = LQG)
+string liqTf          = input.timeframe("", "Timeframe", group = LQG, tooltip = "Vacío = timeframe del gráfico. Debe ser igual o mayor al del gráfico; si es menor se usa el del gráfico.\nLas zonas de un timeframe mayor se calculan con velas cerradas de ese timeframe y se dibujan en el gráfico actual.")
 int    leftBars       = input.int(10, "Length", minval = 3, group = LQG)
 int    qtyPivots      = input.int(10, "Zones Amount", minval = 1, maxval = 50, group = LQG)
 string flt            = input.string("Mid", "Volume Strength Filter", options = ["Low", "Mid", "High"], tooltip = "Filtering Pivots By Volume Strength", group = LQG)
@@ -107,12 +114,41 @@ int    liqAtrLen      = input.int(200, "ATR Length", minval = 1, maxval = 1000, 
 float  liqHMult       = input.float(1.0, "Altura del cuadro (× ATR)", minval = 0.1, maxval = 10.0, step = 0.1, group = LQG,
      tooltip = "Simple: altura = mult × ATR.\nDynamic: altura = mult × normVol × ATR / 2.\nTambién define el nivel que debe cruzar el precio para 'Liquidity Grabbed'.")
 int    liqWidth       = input.int(8, "Ancho del cuadro (velas)", minval = 1, maxval = 200, group = LQG,
-     tooltip = "Cantidad de velas que ocupa el cuadro desde la vela pivote.")
+     tooltip = "Cantidad de velas (del timeframe del bloque) que ocupa el cuadro desde la vela pivote.")
 bool   liqExtend      = input.bool(false, "Extender cuadro hasta la toma", group = LQG,
      tooltip = "El cuadro se alarga junto con la línea mientras la zona está activa y se congela al tomarse la liquidez. Si el ancho fijo es mayor, se respeta el ancho fijo.")
 bool   hidePivot      = input.bool(true, "Filtered Pivots", group = LQG)
 color  upper_col      = input.color(#2370a3, "Upper", group = LQG, inline = "L")
 color  lower_col      = input.color(#23a372, "Lower", group = LQG, inline = "L")
+
+bool   lz2Show        = input.bool(true, "Mostrar", group = LQ2)
+string lz2Tf          = input.timeframe("240", "Timeframe", group = LQ2, tooltip = "Vacío = timeframe del gráfico. Debe ser igual o mayor al del gráfico; si es menor se usa el del gráfico.\nLas zonas de un timeframe mayor se calculan con velas cerradas de ese timeframe y se dibujan en el gráfico actual.")
+int    lz2Left        = input.int(10, "Length", minval = 3, group = LQ2)
+int    lz2Qty         = input.int(5, "Zones Amount", minval = 1, maxval = 50, group = LQ2)
+string lz2Flt         = input.string("Mid", "Volume Strength Filter", options = ["Low", "Mid", "High"], tooltip = "Filtering Pivots By Volume Strength", group = LQ2)
+bool   lz2Dyn         = input.bool(false, "Dynamic Distance", tooltip = "Dynamic Distance from Pivots based on Volume Strength", group = LQ2)
+int    lz2AtrLen      = input.int(200, "ATR Length", minval = 1, maxval = 1000, group = LQ2)
+float  lz2HMult       = input.float(1.0, "Altura del cuadro (× ATR)", minval = 0.1, maxval = 10.0, step = 0.1, group = LQ2)
+int    lz2Width       = input.int(8, "Ancho del cuadro (velas)", minval = 1, maxval = 200, group = LQ2,
+     tooltip = "Cantidad de velas (del timeframe del bloque) que ocupa el cuadro desde la vela pivote.")
+bool   lz2Extend      = input.bool(false, "Extender cuadro hasta la toma", group = LQ2)
+bool   lz2Pivot       = input.bool(true, "Filtered Pivots", group = LQ2)
+color  lz2UpCol       = input.color(#7e57c2, "Upper", group = LQ2, inline = "L2")
+color  lz2LoCol       = input.color(#ffb300, "Lower", group = LQ2, inline = "L2")
+
+// ── NUEVO v1.3.0: velas de impulso (displacement / elephant bars) ──
+bool   impShow        = input.bool(true, "Velas de impulso", group = IMPG, inline = "imp",
+     tooltip = "Vela de impulso = cuerpo grande respecto al ATR previo + cuerpo dominante sobre el rango (mechas cortas). Opcional: volumen superior a su media.\nVerde = impulso alcista, rojo = impulso bajista.")
+color  impUpCol       = input.color(#00ff00, "", group = IMPG, inline = "imp")
+color  impDnCol       = input.color(#ff0000, "", group = IMPG, inline = "imp")
+int    impLen         = input.int(14, "ATR Length", minval = 1, maxval = 500, group = IMPG)
+float  impMult        = input.float(1.3, "Cuerpo mínimo (× ATR)", minval = 0.1, maxval = 10.0, step = 0.1, group = IMPG,
+     tooltip = "Se compara contra el ATR de la vela anterior para que la propia vela no infle la referencia.")
+float  impBody        = input.float(0.7, "Cuerpo / rango mínimo", minval = 0.1, maxval = 1.0, step = 0.05, group = IMPG,
+     tooltip = "Proporción mínima del cuerpo sobre el rango total (high - low). 0.7 = mechas ≤ 30%.")
+bool   impVol         = input.bool(false, "Filtro de volumen", group = IMPG, inline = "iv",
+     tooltip = "Exige volumen ≥ mult × media de volumen de 20 velas.")
+float  impVolMult     = input.float(1.5, "", minval = 0.1, maxval = 10.0, step = 0.1, group = IMPG, inline = "iv")
 //#endregion
 
 //#region ───────────────────────────── UDT ─────────────────────────────
@@ -180,6 +216,7 @@ type liqZone
     label lb     = na
     bool  active = true
     bool  up     = false
+    label pv     = na
 //#endregion
 
 //#region ─────────────────────── SHARED CALCULATIONS ───────────────────────
@@ -217,9 +254,6 @@ if newLow
 // Pivots
 float msPH      = ta.pivothigh(high, mslen, mslen)
 float msPL      = ta.pivotlow(low, mslen, mslen)
-int   rightBars = leftBars - 2
-float liqPH     = ta.pivothigh(high, leftBars, rightBars)
-float liqPL     = ta.pivotlow(low, leftBars, rightBars)
 //#endregion
 
 //#region ───────────────────────────── UTILITY ─────────────────────────────
@@ -235,8 +269,9 @@ method txSz(string s) =>
 method lstyle(string s) => s == "⎯⎯⎯⎯" ? line.style_solid : line.style_dashed
 
 // Mitigation triggers (shared by OB and FVG)
-trigDn(string mode, float lvl, float mid) => mode == "Close" ? math.min(close, open) < lvl : mode == "Wick" ? low  < lvl : low  < mid
-trigUp(string mode, float lvl, float mid) => mode == "Close" ? math.max(close, open) > lvl : mode == "Wick" ? high > lvl : high > mid
+// v1.3.0: reciben la vela a evaluar (o, h, l, c) para que los OB HTF se mitiguen con velas HTF cerradas
+trigDn(string mode, float lvl, float mid, float o, float h, float l, float c) => mode == "Close" ? math.min(c, o) < lvl : mode == "Wick" ? l < lvl : l < mid
+trigUp(string mode, float lvl, float mid, float o, float h, float l, float c) => mode == "Close" ? math.max(c, o) > lvl : mode == "Wick" ? h > lvl : h > mid
 
 // FIX v1.2: solapamiento simétrico (la versión anterior no detectaba zonas idénticas ni bordes coincidentes)
 isOverlap(float t1, float b1, float t2, float b2) =>
@@ -494,7 +529,7 @@ obEngine(int sLen) =>
 // off = 1 en timeframes superiores: junto con lookahead_on toma solo velas HTF cerradas (sin repintado)
 obFeed(int sLen, int off) =>
     [bN, bT, bB, bX, bV, sN, sT, sB, sX, sV] = obEngine(sLen)
-    [bN[off], bT[off], bB[off], bX[off], bV[off], sN[off], sT[off], sB[off], sX[off], sV[off]]
+    [bN[off], bT[off], bB[off], bX[off], bV[off], sN[off], sT[off], sB[off], sX[off], sV[off], open[off], high[off], low[off], close[off], time[off]]
 
 // Timeframe efectivo: vacío o menor al del gráfico -> timeframe del gráfico
 tfEff(string tf) =>
@@ -512,19 +547,22 @@ addOB(array<ob> arr, bool bull, float top, float btm, int t, float vol, color cs
     if arr.size() > MAXOB   // FIX v1.2: límite de memoria para OB nunca mitigados
         arr.pop()
 
-method mitigated(array<ob> block) =>
+// v1.3.0: (o, h, l, c, t) = vela del timeframe del bloque. En HTF es la vela HTF cerrada, así la mitigación y la
+// invalidación del breaker coinciden con lo que se ve en el gráfico HTF (antes una vela de 15m podía mitigar un OB
+// de 4H y otra vela de 15m borrar el breaker, aunque en 4H siguiera visible)
+method mitigated(array<ob> block, float o, float h, float l, float c, int t) =>
     bool hit = false
     if block.size() > 0
         for i = block.size() - 1 to 0
             ob b = block.get(i)
             if not b.isbb
-                if b.bull ? trigDn(obmiti, b.btm, b.avg) : trigUp(obmiti, b.top, b.avg)
+                if b.bull ? trigDn(obmiti, b.btm, b.avg, o, h, l, c) : trigUp(obmiti, b.top, b.avg, o, h, l, c)
                     b.isbb  := true
-                    b.bbloc := time
+                    b.bbloc := t
                     hit     := true
                     if not obshowbb
                         block.remove(i)
-            else if b.bull ? trigUp(obmiti, b.top, b.avg) : trigDn(obmiti, b.btm, b.avg)
+            else if b.bull ? trigUp(obmiti, b.top, b.avg, o, h, l, c) : trigDn(obmiti, b.btm, b.avg, o, h, l, c)
                 block.remove(i)
     hit
 
@@ -623,7 +661,7 @@ drawOBs(array<ob> block, int n) =>
 
 // Gestión de un bloque de OB en el gráfico. Devuelve [nuevoBl, nuevoBr, toqueBl, toqueBr, mitBl, mitBr]
 manageBlock(array<ob> bl, array<ob> br, bool on, int n, bool upd, bool bN, float bT, float bB, int bX, float bV,
-     bool sN, float sT, float sB, int sX, float sV, color cUp, color cDn, string tag) =>
+     bool sN, float sT, float sB, int sX, float sV, color cUp, color cDn, string tag, float o, float h, float l, float c, int t) =>
     bool newBl = false
     bool newBr = false
     bool tBl   = false
@@ -640,9 +678,10 @@ manageBlock(array<ob> bl, array<ob> br, bool on, int n, bool upd, bool bN, float
             if sN and not na(sT) and not na(sX)
                 addOB(br, false, sT, sB, sX, sV, cDn, tag)
                 newBr := true
-        if barstate.isconfirmed
-            mBl := bl.mitigated()
-            mBr := br.mitigated()
+        // v1.3.0: upd = vela cerrada en el TF del gráfico / nueva vela HTF (se evalúa la HTF recién cerrada)
+        if upd
+            mBl := bl.mitigated(o, h, l, c, t)
+            mBr := br.mitigated(o, h, l, c, t)
             if obOverlap
                 overlapOB(bl, br)
         for m in bl
@@ -670,12 +709,12 @@ mitFVG(array<FVG> arr, bool bull) =>
             FVG   f   = arr.get(i)
             float mid = math.avg(f.top, f.btm)
             if not f.isbb
-                if bull ? trigDn(fvg_src, f.btm, mid) : trigUp(fvg_src, f.top, mid)
+                if bull ? trigDn(fvg_src, f.btm, mid, open, high, low, close) : trigUp(fvg_src, f.top, mid, open, high, low, close)
                     f.isbb  := true
                     f.bbloc := time
                     if what_fvg == "FVG"
                         arr.remove(i)
-            else if what_fvg == "Breakers" and (bull ? trigUp(fvg_src, f.top, mid) : trigDn(fvg_src, f.btm, mid))
+            else if what_fvg == "Breakers" and (bull ? trigUp(fvg_src, f.top, mid, open, high, low, close) : trigDn(fvg_src, f.btm, mid, open, high, low, close))
                 arr.remove(i)
 
 updRaid(array<FVG> arr, bool bull) =>
@@ -1039,7 +1078,19 @@ color css = na
 if inWindow
     css := ms.trend == 1 ? swingcssup : swingcssdn
     css := ms.txt == "bos" ? css : css.darkcss(0.3)
-barcolor(candlecss ? css : na)
+
+// ── v1.3.0: velas de impulso ──
+// Criterios (displacement ICT / elephant bars): cuerpo ≥ impMult × ATR de la vela anterior,
+// cuerpo ≥ impBody del rango (cierre cerca del extremo) y, opcional, volumen ≥ impVolMult × SMA(volumen, 20) previa
+float impAtr   = ta.atr(impLen)
+float impVolMa = ta.sma(volume, 20)
+float impBodyV = math.abs(close - open)
+float impRange = high - low
+bool  impulse  = impShow and impRange > 0 and impBodyV >= impAtr[1] * impMult and impBodyV / impRange >= impBody
+     and (not impVol or volume >= impVolMa[1] * impVolMult)
+bool  impBull  = impulse and close > open
+bool  impBear  = impulse and close < open
+barcolor(impBull ? impUpCol : impBear ? impDnCol : candlecss ? css : na)
 
 if fvg_enable
     dFVG()
@@ -1060,8 +1111,8 @@ string tag2   = tfLabel(tf2)
 
 // FIX CE10123: lookahead debe ser constante. lookahead_on es seguro en ambos casos:
 // timeframe mayor -> se lee la vela HTF anterior ([1], ya cerrada); timeframe del gráfico -> [0] es la vela actual
-[b1N, b1T, b1B, b1X, b1V, s1N, s1T, s1B, s1X, s1V] = request.security(syminfo.tickerid, tf1, obFeed(ob1len, chart1 ? 0 : 1), lookahead = barmerge.lookahead_on)
-[b2N, b2T, b2B, b2X, b2V, s2N, s2T, s2B, s2X, s2V] = request.security(syminfo.tickerid, tf2, obFeed(ob2len, chart2 ? 0 : 1), lookahead = barmerge.lookahead_on)
+[b1N, b1T, b1B, b1X, b1V, s1N, s1T, s1B, s1X, s1V, o1, h1, l1, c1, t1] = request.security(syminfo.tickerid, tf1, obFeed(ob1len, chart1 ? 0 : 1), lookahead = barmerge.lookahead_on)
+[b2N, b2T, b2B, b2X, b2V, s2N, s2T, s2B, s2X, s2V, o2, h2, l2, c2, t2] = request.security(syminfo.tickerid, tf2, obFeed(ob2len, chart2 ? 0 : 1), lookahead = barmerge.lookahead_on)
 
 // Solo se crea el OB en la primera vela del gráfico de cada nueva vela del timeframe elegido (evita duplicados)
 // FIX v1.2.1: en el timeframe del gráfico el OB se agrega solo con la vela cerrada (antes podía aparecer y
@@ -1074,83 +1125,119 @@ var array<ob> ob1Br = array.new<ob>()
 var array<ob> ob2Bl = array.new<ob>()
 var array<ob> ob2Br = array.new<ob>()
 
-[obNewBl, obNewBr, obTouchBl, obTouchBr, obMitBl, obMitBr] = manageBlock(ob1Bl, ob1Br, obshow, oblast, upd1, b1N, b1T, b1B, b1X, b1V, s1N, s1T, s1B, s1X, s1V, obupcs, obdncs, tag1)
-[ob2NewBl, ob2NewBr, ob2TouchBl, ob2TouchBr, ob2MitBl, ob2MitBr] = manageBlock(ob2Bl, ob2Br, ob2show, ob2last, upd2, b2N, b2T, b2B, b2X, b2V, s2N, s2T, s2B, s2X, s2V, ob2upcs, ob2dncs, tag2)
+[obNewBl, obNewBr, obTouchBl, obTouchBr, obMitBl, obMitBr] = manageBlock(ob1Bl, ob1Br, obshow, oblast, upd1, b1N, b1T, b1B, b1X, b1V, s1N, s1T, s1B, s1X, s1V, obupcs, obdncs, tag1, o1, h1, l1, c1, t1)
+[ob2NewBl, ob2NewBr, ob2TouchBl, ob2TouchBr, ob2MitBl, ob2MitBr] = manageBlock(ob2Bl, ob2Br, ob2show, ob2last, upd2, b2N, b2T, b2B, b2X, b2V, s2N, s2T, s2B, s2X, s2V, ob2upcs, ob2dncs, tag2, o2, h2, l2, c2, t2)
 //#endregion
 
 //#region ─────────────────────────── LIQUIDITY ZONES ───────────────────────────
-float avgVol    = ta.sma(volume, rightBars)
-float normVol   = avgVol / ta.stdev(avgVol, 500)
-int   colInt    = math.min(math.round(normVol) * 15, 100)
-int   liqFilter = flt == "Low" ? 1 : flt == "Mid" ? 2 : 3
-bool  volOk     = normVol[rightBars] > liqFilter
-bool  liqHigh   = volOk and not na(liqPH)
-bool  liqLow    = volOk and not na(liqPL)
+// ── MOTOR DE ZONAS (sin dibujos) ── se ejecuta en el timeframe del bloque vía request.security.
+// Devuelve [pivotAlto, pivotBajo, base, nivel, tiempoPivote, volumenMedio, intensidadColor]
+lzEngine(int lb, int atrLen, float hMult, bool dyn, int fltLvl) =>
+    int   rb    = lb - 2
+    float pH    = ta.pivothigh(high, lb, rb)
+    float pL    = ta.pivotlow(low, lb, rb)
+    float aV    = ta.sma(volume, rb)
+    float nV    = aV / ta.stdev(aV, 500)
+    float atrL  = ta.atr(atrLen)                                   // historial válido: se llama en cada vela
+    bool  vOk   = nV[rb] > fltLvl
+    bool  hi    = vOk and not na(pH)
+    bool  lo    = vOk and not na(pL)
+    float atrPv = atrL[rb]                                         // ATR de la vela pivote
+    float dist  = hMult * (dyn ? nV[rb] * atrPv / 2 : atrPv)
+    float base  = hi ? high[rb] : low[rb]
+    float lvl   = hi ? base + dist : base - dist
+    int   ci    = math.min(math.round(nV[rb]) * 15, 100)
+    [hi, lo, base, lvl, time[rb], aV[rb], ci]
 
-// v1.2.4: ATR propio calculado en el ámbito global (historial válido) y leído en la vela pivote en ambos modos
-float liqAtr = ta.atr(liqAtrLen)
+// off = 1 en timeframes superiores: junto con lookahead_on toma solo velas HTF cerradas (sin repintado)
+lzFeed(int lb, int atrLen, float hMult, bool dyn, int fltLvl, int off) =>
+    [hi, lo, base, lvl, pt, av, ci] = lzEngine(lb, atrLen, hMult, dyn, fltLvl)
+    [hi[off], lo[off], base[off], lvl[off], pt[off], av[off], ci[off]]
+
+fltLevel(string s) => s == "Low" ? 1 : s == "Mid" ? 2 : 3
+
+// Gestión de un bloque de zonas en el gráfico (coordenadas por tiempo para poder dibujar zonas HTF en LTF).
+// La toma de liquidez se detecta con las velas del gráfico. Devuelve [tomaSuperior, tomaInferior]
+manageLZ(array<liqZone> zones, bool on, bool upd, bool hi, bool lo, float base, float lvl, int pt, float av, int ci,
+     int qty, int width, bool ext, bool showPv, int tfMs, color upC, color loC, string tag) =>
+    bool grabUp = false
+    bool grabDn = false
+    if on
+        if upd and (hi or lo) and not na(lvl) and lvl != base
+            color col = hi ? upC : loC
+            color zc  = color.from_gradient(ci, 0, 100, color.new(col, hi ? 60 : 80), color.new(col, 0))
+            int   x2  = pt + width * tfMs
+            zones.push(liqZone.new(
+                 line.new(pt, lvl, time, lvl, xloc.bar_time, color = zc, width = 2),
+                 box.new(pt, math.max(base, lvl), ext ? math.max(x2, time) : x2, math.min(base, lvl), border_color = zc, border_width = 2, bgcolor = zc,
+                     xloc = xloc.bar_time, text = tag + " · Volume:\n" + str.tostring(math.round(av, 2)), text_color = chart.fg_color, text_size = size.small),
+                 lvl, up = hi,
+                 pv = showPv ? label.new(pt, base, xloc = xloc.bar_time, color = col, style = label.style_circle, size = size.tiny) : na))
+            if zones.size() > qty
+                liqZone z = zones.shift()
+                z.ln.delete()
+                z.bx.delete()
+                z.lb.delete()
+                z.pv.delete()
+        for z in zones
+            if z.active
+                if high > z.y and low < z.y
+                    z.active := false
+                    if z.up
+                        grabUp := true
+                    else
+                        grabDn := true
+                    z.ln.set_x2(time)
+                    z.ln.set_style(line.style_dashed)
+                    z.ln.set_width(1)
+                    z.bx.set_text(tag + " · Liquidity\nGrabbed")
+                    z.bx.set_border_width(1)
+                    z.bx.set_bgcolor(na)
+                    if ext
+                        z.bx.set_right(math.max(z.bx.get_right(), time))   // congela el cuadro en la vela de la toma
+                    z.lb := label.new(time, z.y, "〇", xloc.bar_time, color = color(na), style = label.style_label_center, textcolor = #df1c1c, tooltip = "Claim Liquidity Point")
+                else if barstate.islast
+                    z.ln.set_x2(time)
+                    if ext and z.bx.get_right() < time
+                        z.bx.set_right(time)
+    [grabUp, grabDn]
+
+// Timeframes efectivos en el ámbito global (tipo simple; ver FIX CE10123)
+string lzTf1Raw = liqTf == "" ? timeframe.period : liqTf
+string lzTf2Raw = lz2Tf == "" ? timeframe.period : lz2Tf
+string lzTf1    = timeframe.in_seconds(lzTf1Raw) < timeframe.in_seconds(timeframe.period) ? timeframe.period : lzTf1Raw
+string lzTf2    = timeframe.in_seconds(lzTf2Raw) < timeframe.in_seconds(timeframe.period) ? timeframe.period : lzTf2Raw
+bool   lzChart1 = timeframe.in_seconds(lzTf1) == timeframe.in_seconds(timeframe.period)
+bool   lzChart2 = timeframe.in_seconds(lzTf2) == timeframe.in_seconds(timeframe.period)
+string lzTag1   = tfLabel(lzTf1)
+string lzTag2   = tfLabel(lzTf2)
+
+[z1H, z1L, z1B, z1Y, z1T, z1V, z1C] = request.security(syminfo.tickerid, lzTf1, lzFeed(leftBars, liqAtrLen, liqHMult, dynamic, fltLevel(flt), lzChart1 ? 0 : 1), lookahead = barmerge.lookahead_on)
+[z2H, z2L, z2B, z2Y, z2T, z2V, z2C] = request.security(syminfo.tickerid, lzTf2, lzFeed(lz2Left, lz2AtrLen, lz2HMult, lz2Dyn, fltLevel(lz2Flt), lzChart2 ? 0 : 1), lookahead = barmerge.lookahead_on)
+
+// TF del gráfico: cada vela (igual que antes). HTF: solo en la primera vela del gráfico de cada nueva vela HTF
+bool lzUpd1 = lzChart1 or timeframe.change(lzTf1)
+bool lzUpd2 = lzChart2 or timeframe.change(lzTf2)
 
 var array<liqZone> liqZones = array.new<liqZone>()
+var array<liqZone> lz2Zones = array.new<liqZone>()
 
-if liqHigh or liqLow
-    float atrPv = liqAtr[rightBars]                                   // ATR de la vela pivote
-    float dist  = liqHMult * (dynamic ? normVol[rightBars] * atrPv / 2 : atrPv)
-    float base  = liqHigh ? high[rightBars] : low[rightBars]
-    float lvl   = liqHigh ? base + dist : base - dist
-    color col   = liqHigh ? upper_col : lower_col
-    color zc    = color.from_gradient(colInt[rightBars], 0, 100, color.new(col, liqHigh ? 60 : 80), color.new(col, 0))
-    int   x1    = bar_index - rightBars
-    int   x2    = liqExtend ? math.max(x1 + liqWidth, bar_index) : x1 + liqWidth
-    if not na(dist) and dist > 0
-        liqZones.push(liqZone.new(
-             line.new(x1, lvl, bar_index, lvl, color = zc, width = 2),
-             box.new(x1, math.max(base, lvl), x2, math.min(base, lvl), border_color = zc, border_width = 2, bgcolor = zc,
-                 text = "Volume:\n" + str.tostring(math.round(avgVol[rightBars], 2)), text_color = chart.fg_color, text_size = size.small),
-             lvl, up = liqHigh))
-        if liqZones.size() > qtyPivots
-            liqZone z = liqZones.shift()
-            z.ln.delete()
-            z.bx.delete()
-            z.lb.delete()
+[liqGrabUp, liqGrabDn] = manageLZ(liqZones, liqShow, lzUpd1, z1H, z1L, z1B, z1Y, z1T, z1V, z1C, qtyPivots, liqWidth, liqExtend, hidePivot,
+     int(timeframe.in_seconds(lzTf1) * 1000), upper_col, lower_col, lzTag1)
+[lz2GrabUp, lz2GrabDn] = manageLZ(lz2Zones, lz2Show, lzUpd2, z2H, z2L, z2B, z2Y, z2T, z2V, z2C, lz2Qty, lz2Width, lz2Extend, lz2Pivot,
+     int(timeframe.in_seconds(lzTf2) * 1000), lz2UpCol, lz2LoCol, lzTag2)
 
-bool liqGrabUp = false
-bool liqGrabDn = false
-if liqZones.size() > 0 and last_bar_index - bar_index < 1500
-    for z in liqZones
-        if z.active
-            if high > z.y and low < z.y
-                z.active := false
-                if z.up
-                    liqGrabUp := true
-                else
-                    liqGrabDn := true
-                z.ln.set_style(line.style_dashed)
-                z.ln.set_width(1)
-                z.bx.set_text("Liquidity\nGrabbed")
-                z.bx.set_border_width(1)
-                z.bx.set_bgcolor(na)
-                if liqExtend
-                    z.bx.set_right(math.max(z.bx.get_right(), bar_index))   // congela el cuadro en la vela de la toma
-                z.lb := label.new(bar_index, z.y, "〇", color = color(na), style = label.style_label_center, textcolor = #df1c1c, tooltip = "Claim Liquidity Point")
-            else if z.ln.get_x2() == bar_index
-                z.ln.set_x2(bar_index + 1)
-                if liqExtend and z.bx.get_right() < bar_index + 1
-                    z.bx.set_right(bar_index + 1)
-
-var table tbl = table.new(position.top_right, 2, 2, frame_color = color.gray, frame_width = 1, border_color = color.black, border_width = 1)
+var table tbl = table.new(position.top_right, 3, 3, frame_color = color.gray, frame_width = 1, border_color = color.black, border_width = 1)
 if barstate.islast
-    tbl.cell(0, 0, "Qty", text_color = chart.fg_color)
-    tbl.cell(1, 0, str.tostring(qtyPivots), text_color = chart.fg_color, bgcolor = color.from_gradient(qtyPivots, 1, 50, na, color.new(lower_col, 50)))
-    tbl.cell(0, 1, "Mode:", text_color = chart.fg_color)
-    tbl.cell(1, 1, dynamic ? "Dynamic Mode" : "Simple Mode", text_color = chart.fg_color, bgcolor = dynamic ? color.new(upper_col, 50) : na)
-
-// Filtered pivots
-float phMark = hidePivot and liqHigh ? high[rightBars] : na
-float plMark = hidePivot and liqLow ? low[rightBars] : na
-plotshape(phMark, "", shape.circle, location.absolute, color.new(upper_col, 60), offset = -rightBars, size = size.small, editable = false)
-plotshape(phMark, "", shape.circle, location.absolute, upper_col,                offset = -rightBars, size = size.tiny,  editable = false)
-plotshape(plMark, "", shape.circle, location.absolute, color.new(lower_col, 60), offset = -rightBars, size = size.small, editable = false)
-plotshape(plMark, "", shape.circle, location.absolute, lower_col,                offset = -rightBars, size = size.tiny,  editable = false)
+    tbl.cell(0, 0, "LZ", text_color = chart.fg_color)
+    tbl.cell(1, 0, lzTag1, text_color = chart.fg_color, bgcolor = liqShow ? na : color.new(color.gray, 70))
+    tbl.cell(2, 0, lzTag2, text_color = chart.fg_color, bgcolor = lz2Show ? na : color.new(color.gray, 70))
+    tbl.cell(0, 1, "Qty", text_color = chart.fg_color)
+    tbl.cell(1, 1, str.tostring(qtyPivots), text_color = chart.fg_color, bgcolor = color.from_gradient(qtyPivots, 1, 50, na, color.new(lower_col, 50)))
+    tbl.cell(2, 1, str.tostring(lz2Qty), text_color = chart.fg_color, bgcolor = color.from_gradient(lz2Qty, 1, 50, na, color.new(lz2LoCol, 50)))
+    tbl.cell(0, 2, "Mode:", text_color = chart.fg_color)
+    tbl.cell(1, 2, dynamic ? "Dynamic Mode" : "Simple Mode", text_color = chart.fg_color, bgcolor = dynamic ? color.new(upper_col, 50) : na)
+    tbl.cell(2, 2, lz2Dyn ? "Dynamic Mode" : "Simple Mode", text_color = chart.fg_color, bgcolor = lz2Dyn ? color.new(lz2UpCol, 50) : na)
 //#endregion
 
 //#region ───────────────────────────── ALERTS ─────────────────────────────
@@ -1169,6 +1256,8 @@ alertcondition(bullCHoCH, "CHoCH alcista", "CHoCH alcista en {{ticker}} ({{inter
 alertcondition(bearCHoCH, "CHoCH bajista", "CHoCH bajista en {{ticker}} ({{interval}}) - cierre {{close}}")
 alertcondition(liqGrabUp, "Liquidez superior tomada", "Liquidez superior tomada en {{ticker}} ({{interval}}) - precio {{close}}")
 alertcondition(liqGrabDn, "Liquidez inferior tomada", "Liquidez inferior tomada en {{ticker}} ({{interval}}) - precio {{close}}")
+alertcondition(lz2GrabUp, "Liquidez superior tomada (LZ2)", "Liquidez superior tomada (bloque 2) en {{ticker}} ({{interval}}) - precio {{close}}")
+alertcondition(lz2GrabDn, "Liquidez inferior tomada (LZ2)", "Liquidez inferior tomada (bloque 2) en {{ticker}} ({{interval}}) - precio {{close}}")
 alertcondition(obNewBl,   "Nuevo OB alcista",      "Nuevo Order Block alcista (bloque 1) en {{ticker}} ({{interval}}) - cierre {{close}}")
 alertcondition(obNewBr,   "Nuevo OB bajista",      "Nuevo Order Block bajista (bloque 1) en {{ticker}} ({{interval}}) - cierre {{close}}")
 alertcondition(ob2NewBl,   "Nuevo OB alcista (B2)",    "Nuevo Order Block alcista (bloque 2) en {{ticker}} ({{interval}}) - cierre {{close}}")
@@ -1181,5 +1270,5 @@ alertcondition(obTouchBl, "Precio en OB alcista",  "Precio entra en Order Block 
 alertcondition(obTouchBr, "Precio en OB bajista",  "Precio entra en Order Block bajista en {{ticker}} ({{interval}}) - precio {{close}}")
 alertcondition(obMitBl,   "OB alcista mitigado",   "Order Block alcista mitigado en {{ticker}} ({{interval}}) - cierre {{close}}")
 alertcondition(obMitBr,   "OB bajista mitigado",   "Order Block bajista mitigado en {{ticker}} ({{interval}}) - cierre {{close}}")
-alertcondition(bullBOS or bearBOS or bullCHoCH or bearCHoCH or liqGrabUp or liqGrabDn or obNewBl or obNewBr or obTouchBl or obTouchBr or obMitBl or obMitBr or ob2NewBl or ob2NewBr or ob2TouchBl or ob2TouchBr or ob2MitBl or ob2MitBr, "Cualquier evento SMC/Liquidez", "Evento SMC/Liquidez en {{ticker}} ({{interval}}) - precio {{close}}")
+alertcondition(bullBOS or bearBOS or bullCHoCH or bearCHoCH or liqGrabUp or liqGrabDn or lz2GrabUp or lz2GrabDn or obNewBl or obNewBr or obTouchBl or obTouchBr or obMitBl or obMitBr or ob2NewBl or ob2NewBr or ob2TouchBl or ob2TouchBr or ob2MitBl or ob2MitBr, "Cualquier evento SMC/Liquidez", "Evento SMC/Liquidez en {{ticker}} ({{interval}}) - precio {{close}}")
 //#endregion
