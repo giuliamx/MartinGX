@@ -1,5 +1,7 @@
 // This Pine Script™ code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
-// Big Trades · Order Flow LTF v1.0.0
+// Big Trades · Order Flow LTF v1.1.0
+// v1.1.0 — Filtro RVOL por hora del día (cada slice se compara con el volumen medio de esa franja horaria en los
+//          últimos N días) y perfil de % de big trades sobre el volumen total por nivel de precio (al inicio del rango)
 // Detecta operaciones de gran volumen (actividad institucional) reconstruyendo la microestructura de cada vela con
 // request.security_lower_tf(): se muestrea cada vela en "slices" de un timeframe inferior (ej. 1 segundo) y se marca
 // como "big trade" todo slice cuyo volumen supera el umbral. Cada evento se dibuja como un círculo de área
@@ -21,6 +23,7 @@ G_SRC = "DATOS INTRABAR"
 G_FLT = "FILTRO DE BIG TRADES"
 G_CIR = "CÍRCULOS"
 G_PRO = "PERFIL"
+G_PCT = "% BIG TRADES / VOLUMEN TOTAL"
 
 int    tStart    = input.time(timestamp("01 Jan 2025 00:00 +0000"), "Inicio", confirm = true, group = G_RNG,
      tooltip = "Al agregar el indicador haz clic en el gráfico para elegir el inicio y luego el fin del rango.\nPara cambiarlo después: arrastra las marcas del rango en el gráfico o edítalo aquí.")
@@ -35,10 +38,14 @@ string ltf       = input.string("1", "Timeframe de muestreo", options = ["1S", "
 string clsMode   = input.string("Vela + Tick rule", "Clasificación compra/venta", options = ["Vela + Tick rule", "Tick rule"], group = G_SRC,
      tooltip = "[Vela + Tick rule] Compra si el slice cierra sobre su apertura, venta si cierra debajo; si es neutro se compara con el cierre del slice anterior.\n[Tick rule] Compra si el cierre sube respecto al slice anterior, venta si baja; si no cambia se mantiene el lado previo.")
 
-string thrMode   = input.string("Relativo (× media)", "Modo de filtro", options = ["Relativo (× media)", "Absoluto"], group = G_FLT,
-     tooltip = "[Relativo] Umbral = múltiplo × media (EMA) del volumen por slice. Se adapta a cualquier activo y horario.\n[Absoluto] Umbral = volumen fijo por slice (contratos / acciones / lotes).")
-float  thrMult   = input.float(5.0, "Múltiplo de la media", minval = 1.0, step = 0.5, group = G_FLT)
-int    avgLen    = input.int(50, "Velas para la media", minval = 5, maxval = 1000, group = G_FLT)
+string thrMode   = input.string("Relativo (× media)", "Modo de filtro", options = ["Relativo (× media)", "RVOL por hora del día", "Absoluto"], group = G_FLT,
+     tooltip = "[Relativo] Umbral = múltiplo × media (EMA) del volumen por slice. Se adapta a cualquier activo.\n[RVOL por hora del día] Umbral = múltiplo × volumen medio por slice de la misma franja horaria en los últimos N días. Evita falsos big trades en aperturas/noticias y no pierde los de horas tranquilas. Necesita N días de historial intrabar antes del rango.\n[Absoluto] Umbral = volumen fijo por slice (contratos / acciones / lotes).")
+float  thrMult   = input.float(5.0, "Múltiplo de la media", minval = 1.0, step = 0.5, group = G_FLT,
+     tooltip = "Modos Relativo y RVOL: un slice es big trade si su volumen ≥ este múltiplo de su referencia (= RVOL mínimo).")
+int    avgLen    = input.int(50, "Velas para la media", minval = 5, maxval = 1000, group = G_FLT, tooltip = "Solo modo Relativo.")
+int    rvolDays  = input.int(10, "Días de referencia (RVOL)", minval = 2, maxval = 60, group = G_FLT, inline = "rv")
+int    rvolWin   = input.int(15, "Franja (min)", options = [1, 5, 15, 30, 60], group = G_FLT, inline = "rv",
+     tooltip = "Solo modo RVOL: días hacia atrás y tamaño de la franja horaria que se promedia.")
 float  thrAbs    = input.float(100, "Volumen mínimo (absoluto)", minval = 0, group = G_FLT)
 float  extMult   = input.float(3.0, "Big trade extremo (× umbral)", minval = 1.0, step = 0.5, group = G_FLT,
      tooltip = "Los slices con volumen ≥ este múltiplo del umbral se pintan con los colores de 'extremo'.")
@@ -67,6 +74,14 @@ int    nZones    = input.int(4, "", minval = 1, maxval = 20, group = G_PRO, inli
      tooltip = "Filas del perfil con mayor volumen de big trades, extendidas como zonas horizontales y coloreadas por el lado dominante.")
 int    zoneTrsp  = input.int(85, "Transparencia zonas", minval = 50, maxval = 98, group = G_PRO)
 bool   showInfo  = input.bool(true, "Tabla de información", group = G_PRO)
+
+bool   showPct   = input.bool(true, "Mostrar % de big trades", group = G_PCT,
+     tooltip = "Perfil al inicio del rango (extremo opuesto al perfil de big trades): qué porcentaje del volumen total de cada nivel de precio corresponde a big trades. Destaca niveles con participación grande desproporcionada aunque tengan poco volumen total.")
+int    pctW      = input.int(25, "Ancho (velas)", minval = 5, maxval = 300, group = G_PCT, inline = "pc")
+int    pctOff    = input.int(2, "Desplazamiento", minval = 0, maxval = 100, group = G_PCT, inline = "pc")
+color  pctLoCol  = input.color(#787b86, "Bajo", group = G_PCT, inline = "pcc")
+color  pctHiCol  = input.color(#ff9800, "Alto", group = G_PCT, inline = "pcc")
+bool   pctTxt    = input.bool(false, "Mostrar valores en cada fila", group = G_PCT)
 //#endregion
 
 //#region ───────────────────────────── DATOS INTRABAR ─────────────────────────────
@@ -86,8 +101,21 @@ if ltV.size() > 0
     float a = ltV.avg()
     avgSlice := na(avgSlice) ? a : avgSlice + (a - avgSlice) * 2.0 / (avgLen + 1)
 
-float thr     = thrMode == "Absoluto" ? thrAbs : thrMult * avgPrev
+bool  isRvol  = thrMode == "RVOL por hora del día"
+float thr     = thrMode == "Absoluto" ? thrAbs : thrMult * avgPrev   // en modo RVOL se recalcula por slice
 bool  inRange = time >= tStart and (toLast or time <= tEnd)
+
+// ── RVOL por hora del día ──
+// rvSum/rvCnt: volumen por slice acumulado en cada franja del día en curso.
+// rvHist: media diaria por franja de los últimos rvolDays días (buffer circular). rvRef: media de rvHist por franja.
+int RV_SEC = rvolWin * 60
+int RV_NB  = int(math.ceil(86400.0 / RV_SEC))
+var array<float> rvSum  = array.new<float>(RV_NB, 0.0)
+var array<int>   rvCnt  = array.new<int>(RV_NB, 0)
+var array<float> rvHist = array.new<float>(RV_NB * rvolDays, na)
+var array<float> rvRef  = array.new<float>(RV_NB, na)
+var int          rvDay  = na
+var int          rvDone = 0
 //#endregion
 
 //#region ───────────────────────────── DETECCIÓN ─────────────────────────────
@@ -99,25 +127,71 @@ var array<float> evV = array.new<float>()   // volumen del slice
 var array<bool>  evB = array.new<bool>()    // true = compra
 var array<bool>  evX = array.new<bool>()    // true = extremo
 
+// Volumen total del rango por precio (para el % de big trades). Clave = precio / q, con q ≈ 0.01% del precio
+var map<int, float> totMap  = map.new<int, float>()
+var float           q       = na
+var int             startBi = na
+
 var float lastC = na
 var bool  lastB = true
+float     thrLast = thr
 
-if inRange and ltV.size() > 0 and not na(thr)
+// En modo RVOL se recorre todo el historial (para construir la referencia de días previos); en los demás, solo el rango
+if ltV.size() > 0 and (inRange or isRvol)
+    if inRange and na(startBi)
+        startBi := bar_index
     for i = 0 to ltV.size() - 1
-        float o = ltO.get(i)
-        float c = ltC.get(i)
-        float v = ltV.get(i)
+        float o    = ltO.get(i)
+        float c    = ltC.get(i)
+        float v    = ltV.get(i)
+        int   t    = ltT.get(i)
+        float thrS = thr
+        if isRvol
+            int dk = year(t, syminfo.timezone) * 10000 + month(t, syminfo.timezone) * 100 + dayofmonth(t, syminfo.timezone)
+            if na(rvDay) or dk != rvDay   // comparar contra na devuelve na: se inicializa explícitamente
+                if not na(rvDay)
+                    // cierre del día: guarda la media de cada franja y recalcula la referencia
+                    int slot = rvDone % rvolDays
+                    for jb = 0 to RV_NB - 1
+                        int cn = rvCnt.get(jb)
+                        rvHist.set(slot * RV_NB + jb, cn > 0 ? rvSum.get(jb) / cn : na)
+                        rvSum.set(jb, 0.0)
+                        rvCnt.set(jb, 0)
+                    rvDone += 1
+                    for jb = 0 to RV_NB - 1
+                        float s = 0.0
+                        int   k = 0
+                        for d = 0 to rvolDays - 1
+                            float h = rvHist.get(d * RV_NB + jb)
+                            if not na(h)
+                                s += h
+                                k += 1
+                        rvRef.set(jb, k > 0 ? s / k : na)
+                rvDay := dk
+            int   bkt = math.min(RV_NB - 1, int((hour(t, syminfo.timezone) * 3600 + minute(t, syminfo.timezone) * 60 + second(t, syminfo.timezone)) / RV_SEC))
+            float rf  = rvRef.get(bkt)
+            thrS := na(rf) ? na : thrMult * rf   // referencia = días previos: el día en curso no se incluye
+            if not na(v)
+                rvSum.set(bkt, rvSum.get(bkt) + v)
+                rvCnt.set(bkt, rvCnt.get(bkt) + 1)
+            thrLast := thrS
         bool  tickB = na(lastC) or c == lastC ? lastB : c > lastC
         bool  b     = clsMode == "Tick rule" or c == o ? tickB : c > o
         lastC := c
         lastB := b
-        if not na(v) and v > 0 and v >= thr
-            evT.push(time)
-            evS.push(ltT.get(i))
-            evP.push(c)
-            evV.push(v)
-            evB.push(b)
-            evX.push(v >= thr * extMult)
+        if inRange and not na(v) and v > 0
+            if na(q)
+                q := math.max(syminfo.mintick, math.round(c * 0.0001 / syminfo.mintick) * syminfo.mintick)
+            int key = int(math.round(c / q))
+            if totMap.size() < 49000 or totMap.contains(key)
+                totMap.put(key, nz(totMap.get(key)) + v)
+            if not na(thrS) and v >= thrS
+                evT.push(time)
+                evS.push(t)
+                evP.push(c)
+                evV.push(v)
+                evB.push(b)
+                evX.push(v >= thrS * extMult)
             if evV.size() > MAXEV
                 evT.shift()
                 evS.shift()
@@ -131,7 +205,7 @@ if inRange and ltV.size() > 0 and not na(thr)
 var array<label> lbls = array.new<label>()
 var array<box>   bxs  = array.new<box>()
 var array<line>  lns  = array.new<line>()
-var table        info = table.new(position.top_right, 2, 4, bgcolor = color.new(color.black, 30), border_width = 1)
+var table        info = table.new(position.top_right, 2, 6, bgcolor = color.new(color.black, 30), border_width = 1)
 
 if barstate.islast
     for l in lbls
@@ -171,18 +245,26 @@ if barstate.islast
                      textcolor = color.new(c, cirTransp), size = sz, tooltip = tip))
 
         // ── Perfil de big trades por precio ──
-        if showPro or showZones or showPocLn
-            float lo   = evP.min()
-            float hi   = evP.max()
-            float step = math.max(hi - lo, syminfo.mintick) / rows
+        if showPro or showZones or showPocLn or showPct
+            // v1.1.0: el rango de precios es el del volumen total del rango; big trades y total usan el mismo
+            // precio cuantizado (q) para que el % por fila sea consistente
+            array<int> ks   = totMap.keys()
+            float      lo   = ks.size() > 0 ? math.min(ks.min() * q, evP.min()) : evP.min()
+            float      hi   = ks.size() > 0 ? math.max(ks.max() * q, evP.max()) : evP.max()
+            float      step = math.max(hi - lo, syminfo.mintick) / rows
             array<float> bV = array.new<float>(rows, 0.0)
             array<float> sV = array.new<float>(rows, 0.0)
+            array<float> tV = array.new<float>(rows, 0.0)
             for j = 0 to ne - 1
-                int rr = math.min(rows - 1, int(math.floor((evP.get(j) - lo) / step)))
+                float pq = na(q) ? evP.get(j) : math.round(evP.get(j) / q) * q
+                int   rr = math.max(0, math.min(rows - 1, int(math.floor((pq - lo) / step))))
                 if evB.get(j)
                     bV.set(rr, bV.get(rr) + evV.get(j))
                 else
                     sV.set(rr, sV.get(rr) + evV.get(j))
+            for [kk, vv] in totMap
+                int rr = math.max(0, math.min(rows - 1, int(math.floor((kk * q - lo) / step))))
+                tV.set(rr, tV.get(rr) + vv)
             array<float> tot = array.new<float>(rows, 0.0)
             float mx  = 0.0
             int   poc = 0
@@ -222,13 +304,44 @@ if barstate.islast
                 lbls.push(label.new(x0 + proW, pocY, "Big Trades POC\n" + str.tostring(mx, format.volume), color = color(na),
                      style = label.style_label_left, textcolor = pocCol, size = size.small))
 
+            // ── % de big trades sobre el volumen total por fila, dibujado hacia la izquierda desde el inicio del rango ──
+            if showPct and not na(startBi)
+                array<float> pc   = array.new<float>(rows, na)
+                float        mxPc = 0.0
+                int          mxR  = 0
+                for rr = 0 to rows - 1
+                    float tt = tV.get(rr)
+                    if tt > 0
+                        float p = math.min(100.0, (bV.get(rr) + sV.get(rr)) / tt * 100)
+                        pc.set(rr, p)
+                        if p > mxPc
+                            mxPc := p
+                            mxR  := rr
+                if mxPc > 0
+                    int xr = math.max(1, startBi - pctOff)
+                    for rr = 0 to rows - 1
+                        float p = pc.get(rr)
+                        if not na(p) and p > 0
+                            int w = math.max(1, int(math.round(pctW * p / mxPc)))
+                            bxs.push(box.new(math.max(0, xr - w), lo + step * (rr + 1) - step * 0.1, xr, lo + step * rr, border_color = na,
+                                 bgcolor = color.from_gradient(p, 0, mxPc, color.new(pctLoCol, proTransp), color.new(pctHiCol, proTransp)),
+                                 text = pctTxt ? str.tostring(p, "#.#") + "%" : "", text_color = chart.fg_color, text_size = size.tiny, text_halign = text.align_left))
+                    lbls.push(label.new(math.max(0, xr - pctW), lo + step * (mxR + 0.5), "Máx. % Big Trades\n" + str.tostring(mxPc, "#.#") + "%",
+                         color = color(na), style = label.style_label_right, textcolor = pctHiCol, size = size.small))
+
     if showInfo
         info.cell(0, 0, "Muestreo", text_color = color.white, text_size = size.small)
         info.cell(1, 0, ltf, text_color = color.white, text_size = size.small)
         info.cell(0, 1, "Umbral", text_color = color.white, text_size = size.small)
-        info.cell(1, 1, na(thr) ? "—" : str.tostring(thr, format.volume), text_color = color.white, text_size = size.small)
+        info.cell(1, 1, na(thrLast) ? "—" : str.tostring(thrLast, format.volume), text_color = color.white, text_size = size.small)
         info.cell(0, 2, "Big trades", text_color = color.white, text_size = size.small)
         info.cell(1, 2, str.tostring(ne), text_color = color.white, text_size = size.small)
         info.cell(0, 3, "Slices/vela", text_color = color.white, text_size = size.small)
         info.cell(1, 3, str.tostring(ltV.size()), text_color = color.white, text_size = size.small)
+        info.cell(0, 4, "Modo", text_color = color.white, text_size = size.small)
+        info.cell(1, 4, thrMode, text_color = color.white, text_size = size.small)
+        if isRvol
+            info.cell(0, 5, "Días RVOL", text_color = color.white, text_size = size.small)
+            info.cell(1, 5, str.tostring(math.min(rvDone, rvolDays)) + "/" + str.tostring(rvolDays),
+                 text_color = rvDone >= rvolDays ? color.white : color.orange, text_size = size.small)
 //#endregion
