@@ -1,11 +1,12 @@
 // This source code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
 // Based on 'Multi ZigZag Harmonic Patterns v6' / 'Multi Level ZigZag Harmonic Patterns' (© HeWhoMustNotBeNamed)
-// Auto pivot: every pivot length (2, 3, 4 ... max) runs its own zigzag. The first length that holds a live XABCD
-// pattern (D inside the last 15 bars) AND a historical hit rate >= the minimum is the one selected and drawn.
+// Auto pivot: every pivot length (2, 3, 4 ... max) runs its own zigzag and all of them are scanned on every bar.
+// Of all the patterns completed on the same bar X (any length), only the one with the highest reward/risk is drawn.
 // X, A, B and C are searched over every valid combination of the last 20 pivots of each length (not only consecutive ones).
+// Drawn patterns stay until price reaches their stop loss or newer ones exceed 'Max patterns on chart'.
 // Hit = the CD target is reached before the stop loss, entering at the close of the bar that completes the pattern.
 //@version=6
-indicator('Auto Pivot Harmonic Patterns v3', shorttitle='AP-HP v3', overlay=true, max_bars_back=500, max_lines_count=500, max_labels_count=500, max_polylines_count=100)
+indicator('Auto Pivot Harmonic Patterns v4', shorttitle='AP-HP v4', overlay=true, max_bars_back=500, max_lines_count=500, max_labels_count=500, max_polylines_count=100)
 
 // ═════════════════════════════ INPUTS ═════════════════════════════
 G_SRC = 'Source'
@@ -14,10 +15,7 @@ source = input.source(close, '', group=G_SRC, inline='src')
 
 G_AP = 'Automatic pivot length'
 maxLen = input.int(60, 'Max pivot length (scan goes 2, 3, 4 ... max)', minval=2, maxval=200, group=G_AP)
-dWindow = input.int(15, 'D must be inside the last N bars', minval=1, maxval=100, group=G_AP)
-minHit = input.float(60, 'Min historical hit rate % (0 = first length found)', minval=0, maxval=95, step=1, group=G_AP, tooltip='A length is only accepted if its own closed patterns, inside the bars scanned for this timeframe, reached the target before the stop at least this % of the times.')
-minSamples = input.int(10, 'Min closed patterns to trust the hit rate', minval=1, maxval=100, group=G_AP)
-tpFib = input.float(0.618, 'Target (CD retracement)', options=[0.236, 0.382, 0.5, 0.618, 0.786, 1.0], group=G_AP, tooltip='Defines what counts as a hit. A closer target raises the hit rate and lowers the reward/risk in the same proportion.')
+tpFib = input.float(0.618, 'Target (CD retracement)', options=[0.236, 0.382, 0.5, 0.618, 0.786, 1.0], group=G_AP, tooltip='Target used for the reward/risk of each pattern and to count a hit.')
 
 G_SL = 'Stop loss % from D (by timeframe)'
 sl15 = input.float(1.5, '15 m', minval=0.1, maxval=50, step=0.25, group=G_SL)
@@ -30,10 +28,9 @@ G_SC = 'Scanner'
 errorPercent = input.int(10, 'Error %', minval=1, maxval=20, group=G_SC)
 strictRatios = input.bool(true, 'Strict: XABCD must match', group=G_SC, tooltip='On: XAB, ABC, BCD and XAD must all be inside the pattern ratios. Off: XAB and ABC must match, plus BCD or XAD.')
 waitForConfirmation = input.bool(false, 'Wait for D confirmation', group=G_SC, tooltip='Off: the pattern is valid at the close of the bar where the latest pivot (D) completes the ratios. On: waits for the next opposite pivot.')
-showOthers = input.bool(true, 'Show the other live patterns (dimmed)', group=G_SC, tooltip='Live patterns that were not selected: their length is below the minimum hit rate, or a shorter length already qualified.')
+maxPatterns = input.int(10, 'Max patterns on chart', minval=1, maxval=40, group=G_SC, tooltip='One pattern per bar at most. When the limit is exceeded the oldest one is removed.')
 showFib = input.bool(true, 'Show CD Fibonacci retracement', group=G_SC)
-showZigzag = input.bool(false, 'Show zigzag of the selected length', group=G_SC)
-showStatus = input.bool(true, 'Show message when no length qualifies', group=G_SC)
+showZigzag = input.bool(false, 'Show zigzag of the last pattern length', group=G_SC)
 bullishColor = input.color(color.green, 'Bullish', group=G_SC)
 bearishColor = input.color(color.red, 'Bearish', group=G_SC)
 
@@ -96,19 +93,26 @@ type ZZ
     int wins = 0
     int closed = 0
 
+type Drawn
+    Pattern p
+    array<line> lns
+    array<label> lbls
+    array<polyline> polys
+
 ZZ_KEEP = 50
 SCAN_DEPTH = 20
 var array<string> pName = array.new<string>()
 var array<float> lims = array.new<float>()
 var array<ZZ> zzs = array.new<ZZ>()
-var array<string> shownKeys = array.new<string>()
+// Patterns found on the current bar by every length, and X-A-B-C combinations already drawn
+var array<Pattern> fresh = array.new<Pattern>()
+var map<string, bool> usedAll = map.new<string, bool>()
+var array<Drawn> drawn = array.new<Drawn>()
 var array<Pattern> shownOpen = array.new<Pattern>()
 var int shownWins = 0
 var int shownClosed = 0
-var int selLen = 0
-// Last analyzed bar
-var int refBar = 0
-var float refClose = na
+var int lastLen = 0
+var float lastRR = na
 
 // ═════════════════════════════ PATTERN TABLE (ratios) ═════════════════════════════
 f_add(string name, bool on, float a1, float a2, float b1, float b2, float c1, float c2, float d1, float d2) =>
@@ -230,7 +234,9 @@ f_store(ZZ z, int len, int ix, int ia, int ib, int ic, int id, string names) =>
                         if not str.contains('\n' + o.names + '\n', '\n' + name + '\n')
                             o.names += '\n' + name
                     break
-            z.open.push(Pattern.new(names, len, bull, array.from(d, c, z.pv.get(ib), z.pv.get(ia), z.pv.get(ix)), array.from(z.br.get(id), z.br.get(ic), z.br.get(ib), z.br.get(ia), z.br.get(ix)), sl, tp, close, bar_index, counted))
+            Pattern p = Pattern.new(names, len, bull, array.from(d, c, z.pv.get(ib), z.pv.get(ia), z.pv.get(ix)), array.from(z.br.get(id), z.br.get(ic), z.br.get(ib), z.br.get(ia), z.br.get(ix)), sl, tp, close, bar_index, counted)
+            z.open.push(p)
+            fresh.push(p)
 
 // Exhaustive scan (same method as the original f_scan): C, B, A and X over every alternating pivot, and every leg
 // must be a valid swing (no pivot outside the leg). s = 1 when D is a high, -1 when D is a low (mirrored)
@@ -305,9 +311,60 @@ f_settle(array<Pattern> list) =>
         k -= 1
     [n, w]
 
-f_live(Pattern p) => refBar - p.br.get(0) <= dWindow
+// Reward/risk entering at the close of the bar that completes the pattern
+f_rr(Pattern p) => math.abs(p.tp - p.entry) / math.abs(p.entry - p.sl)
+
+f_key(Pattern p) => str.tostring(p.br.get(4)) + '-' + str.tostring(p.br.get(3)) + '-' + str.tostring(p.br.get(2)) + '-' + str.tostring(p.br.get(1))
 
 f_hit(int wins, int closed) => closed > 0 ? 100.0 * wins / closed : na
+
+// ═════════════════════════════ DRAWING ═════════════════════════════
+f_level(Drawn o, int b1, int b2, float pr, string txt, color col, string style, int width) =>
+    o.lns.push(line.new(b1, pr, b2, pr, color=col, style=style, width=width))
+    o.lbls.push(label.new(b2, pr, txt, color=color.new(col, 100), textcolor=col, style=label.style_label_left, size=size.tiny))
+
+f_pt(Pattern p, int k) => chart.point.from_index(p.br.get(k), p.pv.get(k))
+
+f_draw(Pattern p, ZZ z) =>
+    color col = p.bull ? bullishColor : bearishColor
+    Drawn o = Drawn.new(p, array.new<line>(), array.new<label>(), array.new<polyline>())
+    o.polys.push(polyline.new(array.from(f_pt(p, 4), f_pt(p, 3), f_pt(p, 2)), false, true, line_color=col))
+    o.polys.push(polyline.new(array.from(f_pt(p, 2), f_pt(p, 1), f_pt(p, 0)), false, true, line_color=col))
+    o.lns.push(line.new(f_pt(p, 3), f_pt(p, 1), color=col, style=line.style_dotted))
+    o.lns.push(line.new(f_pt(p, 4), f_pt(p, 0), color=col, style=line.style_dotted))
+    float d = p.pv.get(0)
+    float c = p.pv.get(1)
+    int dB = p.br.get(0)
+    int endB = math.min(dB + math.max(10, dB - p.br.get(1)), bar_index + 400)
+    if showFib
+        for lv in array.from(0.236, 0.382, 0.5, 0.618, 0.786, 1.0)
+            if lv != tpFib
+                f_level(o, dB, endB, d + (c - d) * lv, str.tostring(lv), color.new(col, 40), line.style_solid, 1)
+    f_level(o, dB, endB, p.tp, 'TP ' + str.tostring(tpFib), col, line.style_solid, 2)
+    f_level(o, dB, endB, p.sl, 'SL ' + str.tostring(slPct) + '%', col, line.style_dotted, 1)
+    string txt = p.names + '\nL=' + str.tostring(p.len) + ' | R:R ' + str.tostring(f_rr(p), '#.##')
+    if z.closed > 0
+        txt += '\nHist. hit ' + str.tostring(f_hit(z.wins, z.closed), '#') + '% (' + str.tostring(z.wins) + '/' + str.tostring(z.closed) + ')'
+    o.lbls.push(label.new(dB, d, txt, color=color.new(col, 100), textcolor=col, style=p.bull ? label.style_label_up : label.style_label_down, size=size.small))
+    drawn.push(o)
+
+f_delete(Drawn o) =>
+    for l in o.lns
+        line.delete(l)
+    for l in o.lbls
+        label.delete(l)
+    for l in o.polys
+        polyline.delete(l)
+
+// Removes the drawn patterns whose stop loss was reached (as in the original)
+f_checkSL() =>
+    int k = drawn.size() - 1
+    while k >= 0
+        Drawn o = drawn.get(k)
+        if bar_index > o.p.sigBar and (o.p.bull ? low <= o.p.sl : high >= o.p.sl)
+            f_delete(o)
+            drawn.remove(k)
+        k -= 1
 
 // ═════════════════════════════ BAR BY BAR SCAN ═════════════════════════════
 float hs = useAlternativeSource ? source : high
@@ -316,11 +373,9 @@ bool inWindow = bar_index > last_bar_index - scanBars and bar_index >= maxLen
 bool newSignal = false
 string alertMsg = ''
 
-// The last bar is analyzed too while it is still forming (as in the original): until it closes its pattern can disappear.
+// The last bar is analyzed too while it is still forming (as in the original): until it closes its pattern can change.
 // Hit rates are not affected: Pine rolls back the forming bar on every update, so only closed bars are kept
 if inWindow and (not useAsOf or time <= asOf)
-    refBar := bar_index
-    refClose := close
     // Largest length for which this bar is a pivot high / low: valid pivot for every length up to it
     int kh = 1
     while kh < maxLen and hs[kh] <= hs
@@ -329,11 +384,13 @@ if inWindow and (not useAsOf or time <= asOf)
     while kl < maxLen and ls[kl] >= ls
         kl += 1
 
+    f_checkSL()
     [sn, sw] = f_settle(shownOpen)
     shownClosed += sn
     shownWins += sw
 
-    selLen := 0
+    // Every length is scanned; f_store leaves the patterns completed on this bar in 'fresh'
+    fresh.clear()
     for [i, z] in zzs
         int len = i + 2
         if z.open.size() > 0
@@ -344,133 +401,54 @@ if inWindow and (not useAsOf or time <= asOf)
             f_zigzag(z, len <= kh, len <= kl, hs, ls)
             if z.br.size() > 0 and z.br.first() == bar_index
                 f_detect(z, len)
-        // First (shortest) length with a live pattern and enough historical hit rate
-        if selLen == 0 and z.open.size() > 0
-            if f_live(z.open.last()) and (minHit == 0 or (z.closed >= minSamples and f_hit(z.wins, z.closed) >= minHit))
-                selLen := len
 
-    // Real result of what the script showed: measured only with bars after the selection
-    if selLen > 0
-        for p in zzs.get(selLen - 2).open
-            if p.counted and f_live(p)
-                string key = str.tostring(p.br.get(1)) + '-' + str.tostring(p.br.get(0))
-                if not shownKeys.includes(key)
-                    shownKeys.push(key)
-                    if shownKeys.size() > 500
-                        shownKeys.shift()
-                    if p.bull ? close < p.tp : close > p.tp
-                        newSignal := true
-                        alertMsg += (p.bull ? 'Bullish ' : 'Bearish ') + str.replace_all(p.names, '\n', '/') + ' | pivot length ' + str.tostring(p.len) + ' | TP ' + str.tostring(p.tp, format.mintick) + ' | SL ' + str.tostring(p.sl, format.mintick) + ' || '
-                        Pattern s = p.copy()
-                        s.sigBar := bar_index
-                        s.entry := close
-                        shownOpen.push(s)
+    // Bar X: only the pattern with the highest reward/risk is drawn (same value: the shortest length)
+    Pattern best = na
+    float bestRR = 0
+    for p in fresh
+        float rr = f_rr(p)
+        if rr > bestRR and not usedAll.contains(f_key(p))
+            best := p
+            bestRR := rr
+    for p in fresh
+        usedAll.put(f_key(p), true)
+    if not na(best)
+        // With 'Wait for D confirmation' several lengths can confirm the same D on different bars: the best one stays
+        bool better = true
+        for [k, o] in drawn
+            if o.p.br.get(0) == best.br.get(0)
+                if f_rr(o.p) >= bestRR
+                    better := false
+                else
+                    f_delete(o)
+                    drawn.remove(k)
+                break
+        if better
+            f_draw(best, zzs.get(best.len - 2))
+            if drawn.size() > maxPatterns
+                f_delete(drawn.shift())
+            shownOpen.push(best.copy())
+            lastLen := best.len
+            lastRR := bestRR
+            newSignal := true
+            alertMsg := (best.bull ? 'Bullish ' : 'Bearish ') + str.replace_all(best.names, '\n', '/') + ' | pivot length ' + str.tostring(best.len) + ' | R:R ' + str.tostring(bestRR, '#.##') + ' | TP ' + str.tostring(best.tp, format.mintick) + ' | SL ' + str.tostring(best.sl, format.mintick)
 
-// ═════════════════════════════ DRAWING (last bar only) ═════════════════════════════
-var array<line> dLines = array.new<line>()
-var array<label> dLabels = array.new<label>()
-var array<polyline> dPolys = array.new<polyline>()
-var int drawnCount = 0
-
-f_level(int b1, int b2, float pr, string txt, color col, string style, int width) =>
-    dLines.push(line.new(b1, pr, b2, pr, color=col, style=style, width=width))
-    dLabels.push(label.new(b2, pr, txt, color=color.new(col, 100), textcolor=col, style=label.style_label_left, size=size.tiny))
-
-f_pt(Pattern p, int k) => chart.point.from_index(p.br.get(k), p.pv.get(k))
-
-// One label per D bar: patterns that end on the same D share it
-f_text(map<int, label> lbls, Pattern p, string txt, color col) =>
-    int dB = p.br.get(0)
-    if lbls.contains(dB)
-        label l = lbls.get(dB)
-        if not str.contains(label.get_text(l), txt)
-            label.set_text(l, label.get_text(l) + '\n' + txt)
-    else
-        label l = label.new(dB, p.pv.get(0), txt, color=color.new(col, 100), textcolor=col, style=p.bull ? label.style_label_up : label.style_label_down, size=size.small)
-        lbls.put(dB, l)
-        dLabels.push(l)
-
-f_hitText(ZZ z) => z.closed > 0 ? str.tostring(f_hit(z.wins, z.closed), '#') + '% (' + str.tostring(z.wins) + '/' + str.tostring(z.closed) + ')' : 'n/a'
-
-f_shape(Pattern p, color col) =>
-    dPolys.push(polyline.new(array.from(f_pt(p, 4), f_pt(p, 3), f_pt(p, 2)), false, true, line_color=col))
-    dPolys.push(polyline.new(array.from(f_pt(p, 2), f_pt(p, 1), f_pt(p, 0)), false, true, line_color=col))
-    dLines.push(line.new(f_pt(p, 3), f_pt(p, 1), color=col, style=line.style_dotted))
-    dLines.push(line.new(f_pt(p, 4), f_pt(p, 0), color=col, style=line.style_dotted))
-
-// Pattern of the selected length: shape, levels and full label
-f_drawMain(map<int, label> lbls, Pattern p, ZZ z) =>
-    color col = p.bull ? bullishColor : bearishColor
-    f_shape(p, col)
-    if p.counted
-        float d = p.pv.get(0)
-        float c = p.pv.get(1)
-        int dB = p.br.get(0)
-        int endB = math.min(math.max(dB + math.max(10, dB - p.br.get(1)), refBar + 3), refBar + 400)
-        if showFib
-            for lv in array.from(0.236, 0.382, 0.5, 0.618, 0.786, 1.0)
-                if lv != tpFib
-                    f_level(dB, endB, d + (c - d) * lv, str.tostring(lv), color.new(col, 40), line.style_solid, 1)
-        f_level(dB, endB, p.tp, 'TP ' + str.tostring(tpFib), col, line.style_solid, 2)
-        f_level(dB, endB, p.sl, 'SL ' + str.tostring(slPct) + '%', col, line.style_dotted, 1)
-        float reward = math.abs(p.tp - p.entry)
-        float risk = math.abs(p.entry - p.sl)
-        string txt = p.names + '\nPivot length ' + str.tostring(p.len) + '\nHist. hit ' + f_hitText(z)
-        txt += '\nBreak-even ' + str.tostring(100 * risk / (risk + reward), '#') + '% | R:R ' + str.tostring(reward / risk, '#.##')
-        if shownClosed > 0
-            txt += '\nShown signals ' + str.tostring(f_hit(shownWins, shownClosed), '#') + '% (' + str.tostring(shownWins) + '/' + str.tostring(shownClosed) + ')'
-        f_text(lbls, p, txt, col)
-
-// Any other live pattern: dimmed shape and one text line
-f_drawOther(map<int, label> lbls, Pattern p, ZZ z) =>
-    color col = color.new(p.bull ? bullishColor : bearishColor, 40)
-    f_shape(p, col)
-    f_text(lbls, p, str.replace_all(p.names, '\n', '/') + ' | L' + str.tostring(p.len) + ' | ' + f_hitText(z), col)
-
-if barstate.islast
-    for l in dLines
-        line.delete(l)
-    for l in dLabels
-        label.delete(l)
-    for p in dPolys
-        polyline.delete(p)
-    dLines.clear()
-    dLabels.clear()
-    dPolys.clear()
-    // Selected length first; then the other lengths, without repeating an X-A-B-C already drawn.
-    map<int, label> lbls = map.new<int, label>()
-    array<string> done = array.new<string>()
-    int mains = 0
-    for pass = 0 to (showOthers ? 1 : 0)
-        for [i, z] in zzs
-            bool main = i + 2 == selLen
-            if pass == 0 ? main : not main
-                for p in z.open
-                    string key = str.tostring(p.br.get(4)) + '-' + str.tostring(p.br.get(3)) + '-' + str.tostring(p.br.get(2)) + '-' + str.tostring(p.br.get(1))
-                    if f_live(p) and not done.includes(key) and dPolys.size() < 98
-                        done.push(key)
-                        if main
-                            mains += 1
-                            f_drawMain(lbls, p, z)
-                        else
-                            f_drawOther(lbls, p, z)
-    drawnCount := done.size()
-    if showZigzag and mains > 0
-        ZZ zs = zzs.get(selLen - 2)
-        array<chart.point> pts = array.new<chart.point>()
-        for [k, v] in zs.pv
-            pts.push(chart.point.from_index(zs.br.get(k), v))
-        dPolys.push(polyline.new(pts, line_color=color.new(color.gray, 30)))
-    if showStatus and mains == 0
-        dLabels.push(label.new(refBar + 2, refClose, (done.size() > 0 ? 'Dimmed: ' + str.tostring(done.size()) + ' live pattern(s), none' : 'No live pattern in lengths 2-' + str.tostring(maxLen)) + (minHit > 0 ? '\nwith hit rate >= ' + str.tostring(minHit) + '% (min ' + str.tostring(minSamples) + ' closed)' : ''), color=color.new(color.gray, 80), textcolor=chart.fg_color, style=label.style_label_left, size=size.small))
+var polyline zzLine = na
+if showZigzag and barstate.islast and lastLen > 0
+    polyline.delete(zzLine)
+    ZZ zs = zzs.get(lastLen - 2)
+    array<chart.point> pts = array.new<chart.point>()
+    for [k, v] in zs.pv
+        pts.push(chart.point.from_index(zs.br.get(k), v))
+    zzLine := polyline.new(pts, line_color=color.new(color.gray, 30))
 
 // ═════════════════════════════ DATA WINDOW & ALERTS ═════════════════════════════
-plot(selLen > 0 ? selLen : na, 'Selected pivot length', display=display.data_window)
-plot(selLen > 0 ? f_hit(zzs.get(selLen - 2).wins, zzs.get(selLen - 2).closed) : na, 'Historical hit % of that length', display=display.data_window)
-plot(f_hit(shownWins, shownClosed), 'Real hit % of shown signals', display=display.data_window)
-plot(shownClosed, 'Shown signals closed', display=display.data_window)
+plot(lastLen > 0 ? lastLen : na, 'Pivot length of the last pattern', display=display.data_window)
+plot(lastRR, 'R:R of the last pattern', display=display.data_window)
+plot(f_hit(shownWins, shownClosed), 'Real hit % of drawn patterns', display=display.data_window)
+plot(shownClosed, 'Drawn patterns closed', display=display.data_window)
 
 if newSignal
     alert(syminfo.ticker + ': ' + alertMsg, alert.freq_once_per_bar_close)
-plot(barstate.islast ? drawnCount : na, 'Patterns drawn', display=display.data_window)
+plot(barstate.islast ? drawn.size() : na, 'Patterns drawn', display=display.data_window)
 alertcondition(newSignal and barstate.isconfirmed, title='New harmonic pattern alert', message='New harmonic pattern detected on {{ticker}}')
