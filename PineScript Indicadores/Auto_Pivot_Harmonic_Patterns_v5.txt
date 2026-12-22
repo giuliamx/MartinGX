@@ -1,12 +1,13 @@
 // This source code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
 // Based on 'Multi ZigZag Harmonic Patterns v6' / 'Multi Level ZigZag Harmonic Patterns' (© HeWhoMustNotBeNamed)
 // Auto pivot: every pivot length (2, 3, 4 ... max) runs its own zigzag and all of them are scanned on every bar.
-// Of all the patterns completed on the same bar X (any length), only the one with the highest reward/risk is drawn.
+// Of all the patterns completed on the same bar X (any length), only the one with the highest profit factor is drawn.
+// PF = (HR * average gain) / ((1 - HR) * average loss), from the closed patterns of the same pivot length up to bar X.
 // X, A, B and C are searched over every valid combination of the last 20 pivots of each length (not only consecutive ones).
 // Drawn patterns stay until price reaches their stop loss or newer ones exceed 'Max patterns on chart'.
 // Hit = the CD target is reached before the stop loss, entering at the close of the bar that completes the pattern.
 //@version=6
-indicator('Auto Pivot Harmonic Patterns v4', shorttitle='AP-HP v4', overlay=true, max_bars_back=500, max_lines_count=500, max_labels_count=500, max_polylines_count=100)
+indicator('Auto Pivot Harmonic Patterns v5', shorttitle='AP-HP v5', overlay=true, max_bars_back=500, max_lines_count=500, max_labels_count=500, max_polylines_count=100)
 
 // ═════════════════════════════ INPUTS ═════════════════════════════
 G_SRC = 'Source'
@@ -15,7 +16,7 @@ source = input.source(close, '', group=G_SRC, inline='src')
 
 G_AP = 'Automatic pivot length'
 maxLen = input.int(60, 'Max pivot length (scan goes 2, 3, 4 ... max)', minval=2, maxval=200, group=G_AP)
-tpFib = input.float(0.618, 'Target (CD retracement)', options=[0.236, 0.382, 0.5, 0.618, 0.786, 1.0], group=G_AP, tooltip='Target used for the reward/risk of each pattern and to count a hit.')
+tpFib = input.float(0.618, 'Target (CD retracement)', options=[0.236, 0.382, 0.5, 0.618, 0.786, 1.0], group=G_AP, tooltip='Target used for the gain of each pattern and to count a hit.')
 
 G_SL = 'Stop loss % from D (by timeframe)'
 sl15 = input.float(1.5, '15 m', minval=0.1, maxval=50, step=0.25, group=G_SL)
@@ -92,9 +93,12 @@ type ZZ
     int dir = 0
     int wins = 0
     int closed = 0
+    float gain = 0.0
+    float loss = 0.0
 
 type Drawn
     Pattern p
+    float pf
     array<line> lns
     array<label> lbls
     array<polyline> polys
@@ -112,7 +116,9 @@ var array<Pattern> shownOpen = array.new<Pattern>()
 var int shownWins = 0
 var int shownClosed = 0
 var int lastLen = 0
-var float lastRR = na
+var float shownGain = 0.0
+var float shownLoss = 0.0
+var float lastPF = na
 
 // ═════════════════════════════ PATTERN TABLE (ratios) ═════════════════════════════
 f_add(string name, bool on, float a1, float a2, float b1, float b2, float c1, float c2, float d1, float d2) =>
@@ -296,23 +302,39 @@ f_detect(ZZ z, int len) =>
 f_result(Pattern p) =>
     bar_index <= p.sigBar ? 0 : (p.bull ? low <= p.sl : high >= p.sl) ? -1 : (p.bull ? high >= p.tp : low <= p.tp) ? 1 : 0
 
-// Removes finished patterns and returns [closed, wins] of the counted ones
+// Removes finished patterns and returns [closed, wins, sum of gains %, sum of losses %] of the counted ones
 f_settle(array<Pattern> list) =>
     int n = 0
     int w = 0
+    float g = 0.0
+    float l = 0.0
     int k = list.size() - 1
     while k >= 0
         int r = f_result(list.get(k))
         if r != 0
-            if list.get(k).counted
+            Pattern p = list.get(k)
+            if p.counted
                 n += 1
                 w += r == 1 ? 1 : 0
+                g += r == 1 ? 100 * math.abs(p.tp - p.entry) / p.entry : 0
+                l += r == -1 ? 100 * math.abs(p.entry - p.sl) / p.entry : 0
             list.remove(k)
         k -= 1
-    [n, w]
+    [n, w, g, l]
 
 // Reward/risk entering at the close of the bar that completes the pattern
 f_rr(Pattern p) => math.abs(p.tp - p.entry) / math.abs(p.entry - p.sl)
+
+// PF = (HR * average gain) / ((1 - HR) * average loss). With gain and loss accumulated: HR * avg gain = gain / closed and
+// (1 - HR) * avg loss = loss / closed. Without losses (or without closed patterns) it cannot be calculated: na
+f_pf(float gain, float loss, int closed) =>
+    closed > 0 and loss > 0 ? (gain / closed) / (loss / closed) : na
+
+// Higher PF first; a pattern without PF goes last; same PF (same length) is decided by the reward/risk
+f_better(float pfA, float rrA, float pfB, float rrB) =>
+    float a = nz(pfA, -1)
+    float b = nz(pfB, -1)
+    a > b or (a == b and rrA > rrB)
 
 f_key(Pattern p) => str.tostring(p.br.get(4)) + '-' + str.tostring(p.br.get(3)) + '-' + str.tostring(p.br.get(2)) + '-' + str.tostring(p.br.get(1))
 
@@ -325,9 +347,9 @@ f_level(Drawn o, int b1, int b2, float pr, string txt, color col, string style, 
 
 f_pt(Pattern p, int k) => chart.point.from_index(p.br.get(k), p.pv.get(k))
 
-f_draw(Pattern p, ZZ z) =>
+f_draw(Pattern p, ZZ z, float pf) =>
     color col = p.bull ? bullishColor : bearishColor
-    Drawn o = Drawn.new(p, array.new<line>(), array.new<label>(), array.new<polyline>())
+    Drawn o = Drawn.new(p, pf, array.new<line>(), array.new<label>(), array.new<polyline>())
     o.polys.push(polyline.new(array.from(f_pt(p, 4), f_pt(p, 3), f_pt(p, 2)), false, true, line_color=col))
     o.polys.push(polyline.new(array.from(f_pt(p, 2), f_pt(p, 1), f_pt(p, 0)), false, true, line_color=col))
     o.lns.push(line.new(f_pt(p, 3), f_pt(p, 1), color=col, style=line.style_dotted))
@@ -342,7 +364,7 @@ f_draw(Pattern p, ZZ z) =>
                 f_level(o, dB, endB, d + (c - d) * lv, str.tostring(lv), color.new(col, 40), line.style_solid, 1)
     f_level(o, dB, endB, p.tp, 'TP ' + str.tostring(tpFib), col, line.style_solid, 2)
     f_level(o, dB, endB, p.sl, 'SL ' + str.tostring(slPct) + '%', col, line.style_dotted, 1)
-    string txt = p.names + '\nL=' + str.tostring(p.len) + ' | R:R ' + str.tostring(f_rr(p), '#.##')
+    string txt = p.names + '\nL=' + str.tostring(p.len) + ' | PF ' + (na(pf) ? 'n/a' : str.tostring(pf, '#.##')) + ' | R:R ' + str.tostring(f_rr(p), '#.##')
     if z.closed > 0
         txt += '\nHist. hit ' + str.tostring(f_hit(z.wins, z.closed), '#') + '% (' + str.tostring(z.wins) + '/' + str.tostring(z.closed) + ')'
     o.lbls.push(label.new(dB, d, txt, color=color.new(col, 100), textcolor=col, style=p.bull ? label.style_label_up : label.style_label_down, size=size.small))
@@ -385,30 +407,38 @@ if inWindow and (not useAsOf or time <= asOf)
         kl += 1
 
     f_checkSL()
-    [sn, sw] = f_settle(shownOpen)
+    [sn, sw, sg, sl] = f_settle(shownOpen)
     shownClosed += sn
     shownWins += sw
+    shownGain += sg
+    shownLoss += sl
 
     // Every length is scanned; f_store leaves the patterns completed on this bar in 'fresh'
     fresh.clear()
     for [i, z] in zzs
         int len = i + 2
         if z.open.size() > 0
-            [n, w] = f_settle(z.open)
+            [n, w, g, l] = f_settle(z.open)
             z.closed += n
             z.wins += w
+            z.gain += g
+            z.loss += l
         if len <= kh or len <= kl
             f_zigzag(z, len <= kh, len <= kl, hs, ls)
             if z.br.size() > 0 and z.br.first() == bar_index
                 f_detect(z, len)
 
-    // Bar X: only the pattern with the highest reward/risk is drawn (same value: the shortest length)
+    // Bar X: only the pattern with the highest profit factor is drawn
     Pattern best = na
-    float bestRR = 0
+    float bestPF = na
+    float bestRR = -1.0
     for p in fresh
+        ZZ z = zzs.get(p.len - 2)
+        float pf = f_pf(z.gain, z.loss, z.closed)
         float rr = f_rr(p)
-        if rr > bestRR and not usedAll.contains(f_key(p))
+        if f_better(pf, rr, bestPF, bestRR) and not usedAll.contains(f_key(p))
             best := p
+            bestPF := pf
             bestRR := rr
     for p in fresh
         usedAll.put(f_key(p), true)
@@ -417,21 +447,22 @@ if inWindow and (not useAsOf or time <= asOf)
         bool better = true
         for [k, o] in drawn
             if o.p.br.get(0) == best.br.get(0)
-                if f_rr(o.p) >= bestRR
-                    better := false
-                else
+                better := f_better(bestPF, bestRR, o.pf, f_rr(o.p))
+                if better
                     f_delete(o)
                     drawn.remove(k)
                 break
         if better
-            f_draw(best, zzs.get(best.len - 2))
+            f_draw(best, zzs.get(best.len - 2), bestPF)
             if drawn.size() > maxPatterns
                 f_delete(drawn.shift())
-            shownOpen.push(best.copy())
+            Pattern shown = best.copy()
+            shown.counted := true
+            shownOpen.push(shown)
             lastLen := best.len
-            lastRR := bestRR
+            lastPF := bestPF
             newSignal := true
-            alertMsg := (best.bull ? 'Bullish ' : 'Bearish ') + str.replace_all(best.names, '\n', '/') + ' | pivot length ' + str.tostring(best.len) + ' | R:R ' + str.tostring(bestRR, '#.##') + ' | TP ' + str.tostring(best.tp, format.mintick) + ' | SL ' + str.tostring(best.sl, format.mintick)
+            alertMsg := (best.bull ? 'Bullish ' : 'Bearish ') + str.replace_all(best.names, '\n', '/') + ' | pivot length ' + str.tostring(best.len) + ' | PF ' + (na(bestPF) ? 'n/a' : str.tostring(bestPF, '#.##')) + ' | R:R ' + str.tostring(bestRR, '#.##') + ' | TP ' + str.tostring(best.tp, format.mintick) + ' | SL ' + str.tostring(best.sl, format.mintick)
 
 var polyline zzLine = na
 if showZigzag and barstate.islast and lastLen > 0
@@ -444,8 +475,9 @@ if showZigzag and barstate.islast and lastLen > 0
 
 // ═════════════════════════════ DATA WINDOW & ALERTS ═════════════════════════════
 plot(lastLen > 0 ? lastLen : na, 'Pivot length of the last pattern', display=display.data_window)
-plot(lastRR, 'R:R of the last pattern', display=display.data_window)
+plot(lastPF, 'PF of the last pattern', display=display.data_window)
 plot(f_hit(shownWins, shownClosed), 'Real hit % of drawn patterns', display=display.data_window)
+plot(f_pf(shownGain, shownLoss, shownClosed), 'Real PF of drawn patterns', display=display.data_window)
 plot(shownClosed, 'Drawn patterns closed', display=display.data_window)
 
 if newSignal
