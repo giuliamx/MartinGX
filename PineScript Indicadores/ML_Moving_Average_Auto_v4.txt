@@ -2,7 +2,7 @@
 // Based on 'Machine Learning Moving Average' (Gaussian process regression, RBF kernel).
 // Auto mode: kernel width and sigma are the pair with the lowest past prediction error. Every bar uses only errors
 // known at the previous bar, so past values are never recalculated.
-indicator("Machine Learning Moving Average Auto v3", "ML MA Auto v3", overlay = true, max_bars_back = 500)
+indicator("Machine Learning Moving Average Auto v4", "ML MA Auto v4", overlay = true, max_bars_back = 500)
 //---------------------------------------------------------------------------------------------------------------------}
 //Settings
 //---------------------------------------------------------------------------------------------------------------------{
@@ -20,14 +20,11 @@ G_M = 'Manual parameters (automatic off)'
 sigma = input.float(0.01, 'Sigma', step = 0.1, minval = 0.001, group = G_M)
 mult = input.float(2, 'Multiplicative Factor', minval = 0, group = G_M)
 
-G_C = 'ALMA comparison'
-showAlma = input.bool(true, 'Show ALMA', group = G_C)
-almaLen = input.int(300, 'ALMA length', minval = 2, maxval = 500, group = G_C)
-almaOffset = input.float(0.85, 'ALMA offset', minval = 0, maxval = 1, step = 0.05, group = G_C)
-almaSigma = input.float(6, 'ALMA sigma', minval = 0.1, group = G_C)
-almaCss = input.color(color.orange, 'ALMA color', group = G_C)
-showTable = input.bool(true, 'Show comparison table', group = G_C, tooltip = 'Same rule for both averages: long or short on each color change (close beyond the band with the average moving in that direction), entering at the close, from the same bar.')
-cost = input.float(0.1, 'Cost per side %', minval = 0, step = 0.05, group = G_C) / 100
+G_F = 'Entry filter'
+useFilter = input.bool(true, 'Filter entries with the ALMA', group = G_F, tooltip = 'Longs only with the close above the ALMA, shorts only with the close below it. It filters entries only: an open trade ends when the average changes color.')
+almaLen = input.int(300, 'ALMA length', minval = 2, maxval = 500, group = G_F)
+showAlma = input.bool(true, 'Show ALMA', group = G_F)
+almaCss = input.color(color.orange, 'ALMA color', group = G_F)
 
 //Style
 upCss = input.color(color.new(#5b9cf6, 50), 'Upper Extremity', group = 'Style')
@@ -70,28 +67,6 @@ trend(float ma, float band) =>
     var int s = 0
     s := close > ma + band and ma > ma[1] ? 1 : close < ma - band and ma < ma[1] ? -1 : s
     s
-
-//Result of following a trend state: [net %, profit factor, closed trades]. Sum of logarithmic returns, costs included
-result(int s, bool started) =>
-    var int pos = 0
-    var float entry = na
-    var float net = 0.0
-    var float gain = 0.0
-    var float loss = 0.0
-    var int n = 0
-    float move = math.log(close / close[1])
-    if started
-        net += pos == 0 ? 0 : pos * move
-        if s != pos
-            net -= cost * math.abs(s - pos)
-            if pos != 0
-                float r = pos * math.log(close / entry) - 2 * cost
-                gain += math.max(r, 0)
-                loss += math.max(-r, 0)
-                n += 1
-            pos := s
-            entry := close
-    [100 * net, loss > 0 ? gain / loss : na, n]
 
 //---------------------------------------------------------------------------------------------------------------------}
 //Kernel Setup
@@ -167,32 +142,21 @@ lower = out - band
 
 int os = trend(out, band)
 
-//ALMA with the same band and color rule as the automatic mode
-float almaLine = ta.alma(close, almaLen, almaOffset, almaSigma)
-float almaDist = math.abs(close - almaLine)
-float almaBand = ta.percentile_linear_interpolation(almaDist, window, bandPct)
-int almaOs = trend(almaLine, almaBand)
-
-//Both start on the same bar: bands with a full window and, in automatic mode, parameters already calibrated
-var int startBar = na
-if na(startBar) and not na(dist[window - 1]) and not na(almaDist[window - 1]) and (not auto or errCount >= MIN_ERRORS)
-    startBar := bar_index
-bool started = not na(startBar)
-float startClose = ta.valuewhen(bar_index == startBar, close, 0)
-[mlNet, mlPF, mlN] = result(os, started)
-[almaNet, almaPF, almaN] = result(almaOs, started)
-float holdNet = 100 * math.log(close / startClose)
+//Trade: 1 long, -1 short, 0 none. It opens when the average color and the ALMA agree and ends when the color changes
+float almaLine = ta.alma(close, almaLen, 0.85, 6)
+bool longOk = not useFilter or close > almaLine
+bool shortOk = not useFilter or close < almaLine
+var int pos = 0
+pos := os == 1 and (pos == 1 or longOk) ? 1 : os == -1 and (pos == -1 or shortOk) ? -1 : 0
 
 //---------------------------------------------------------------------------------------------------------------------}
 //Plot
 //---------------------------------------------------------------------------------------------------------------------{
 plot_out = plot(out, 'End Point GPR', color = os == 1 ? bullCss : bearCss)
 
-plot(os != os[1] ? out : na
-  , 'Circle'
-  , os == 1 ? bullCss : bearCss
-  , 3
-  , plot.style_circles)
+plotshape(pos == 1 and pos[1] != 1, 'Long', shape.triangleup, location.belowbar, bullCss, size = size.small, text = 'L', textcolor = bullCss)
+plotshape(pos == -1 and pos[1] != -1, 'Short', shape.triangledown, location.abovebar, bearCss, size = size.small, text = 'S', textcolor = bearCss)
+plotshape(pos == 0 and nz(pos[1]) != 0, 'Exit', shape.xcross, location.abovebar, color.gray, size = size.tiny)
 
 plot_upper = plot(upper, 'Upper', color = na)
 plot_lower = plot(lower, 'Lower', color = na)
@@ -200,25 +164,9 @@ plot_lower = plot(lower, 'Lower', color = na)
 fill(plot_upper, plot_out, upper, out, upCss, color.new(chart.bg_color, 100))
 fill(plot_out, plot_lower, out, lower, color.new(chart.bg_color, 100), dnCss)
 
-plot(showAlma ? almaLine : na, 'ALMA', color = almaOs == 1 ? almaCss : color.new(almaCss, 50), linewidth = 2)
+plot(showAlma ? almaLine : na, 'ALMA', color = almaCss)
 
-var table t = table.new(position.top_right, 4, 4, bgcolor = color.new(chart.bg_color, 20), border_width = 1, border_color = color.new(color.gray, 60))
-row(int k, string a, string b, string c, string d) =>
-    for [j, txt] in array.from(a, b, c, d)
-        t.cell(j, k, txt, text_color = chart.fg_color, text_size = size.small)
-if showTable and barstate.islast
-    row(0, 'Since bar ' + str.tostring(startBar), 'Net %', 'PF', 'Trades')
-    row(1, 'ML MA', str.tostring(mlNet, '#.#'), str.tostring(mlPF, '#.##'), str.tostring(mlN))
-    row(2, 'ALMA ' + str.tostring(almaLen), str.tostring(almaNet, '#.#'), str.tostring(almaPF, '#.##'), str.tostring(almaN))
-    row(3, 'Buy & hold', str.tostring(holdNet, '#.#'), '', '')
-
-plot(mlNet, 'ML MA net %', display = display.data_window)
-plot(mlPF, 'ML MA PF', display = display.data_window)
-plot(mlN, 'ML MA trades', display = display.data_window)
-plot(almaNet, 'ALMA net %', display = display.data_window)
-plot(almaPF, 'ALMA PF', display = display.data_window)
-plot(almaN, 'ALMA trades', display = display.data_window)
-plot(holdNet, 'Buy & hold %', display = display.data_window)
+plot(pos, 'Trade (1 long, -1 short, 0 none)', display = display.data_window)
 plot(widths.get(best), 'Kernel width in use (bars)', display = display.data_window)
 plot(sigmas.get(best), 'Sigma in use', display = display.data_window)
 
