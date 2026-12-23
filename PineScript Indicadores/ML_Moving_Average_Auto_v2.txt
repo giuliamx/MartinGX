@@ -2,18 +2,18 @@
 // Based on 'Machine Learning Moving Average' (Gaussian process regression, RBF kernel).
 // Auto mode: kernel width and sigma are the pair with the lowest past prediction error. Every bar uses only errors
 // known at the previous bar, so past values are never recalculated.
-indicator("Machine Learning Moving Average Auto", "ML MA Auto", overlay = true, max_bars_back = 500)
+indicator("Machine Learning Moving Average Auto v2", "ML MA Auto v2", overlay = true, max_bars_back = 500)
 //---------------------------------------------------------------------------------------------------------------------}
 //Settings
 //---------------------------------------------------------------------------------------------------------------------{
-window = input.int(100, 'Window', minval = 10, maxval = 300)
+window = input.int(200, 'Window', minval = 10, maxval = 300)
 forecast = input.int(0, 'Forecast', minval = 0)
 src = input.source(close, 'Source')
 
 G_A = 'Automatic parameters'
 auto = input.bool(true, 'Automatic width, sigma and bands', group = G_A, tooltip = 'Off: original calculation (kernel width = window, manual sigma and multiplicative factor).')
 minWidth = input.int(10, 'Min kernel width (bars)', minval = 2, group = G_A, tooltip = 'Higher: smoother average with fewer turns. Lower: closer to price.')
-horizon = input.int(5, 'Prediction horizon for the error (bars)', minval = 1, maxval = 50, group = G_A)
+horizon = input.int(160, 'Prediction horizon for the error (bars)', minval = 1, maxval = 400, group = G_A, tooltip = 'Long (160): slower average, fewer false color changes. Short (5): average closer to price.')
 bandPct = input.float(90, 'Closes inside the bands %', minval = 50, maxval = 100, group = G_A, tooltip = 'Band width = this percentile of the distance between source and average over the last Window bars.')
 
 G_M = 'Manual parameters (automatic off)'
@@ -68,9 +68,9 @@ var array<float> errSum = array.new<float>()
 
 if barstate.isfirst
     if auto
-        for a in array.from(0.1, 0.25, 0.5, 1.0)
+        for a in array.from(0.1, 0.25, 0.5, 1.0, 2.0)
             float l = math.max(minWidth, a * window)
-            for s in array.from(0.01, 0.1, 0.3, 1.0)
+            for s in array.from(0.01, 0.1, 0.3, 1.0, 3.0)
                 matrix<float> kInv = kernel_inv(l, s)
                 wOut.add_row(widths.size(), weights(kInv, l, forecast))
                 wPred.add_row(widths.size(), weights(kInv, l, horizon))
@@ -86,7 +86,7 @@ if barstate.isfirst
 //Moving Average
 //---------------------------------------------------------------------------------------------------------------------{
 MIN_ERRORS = 100
-START = 6 //Until there are MIN_ERRORS errors: width 0.25 * window, sigma 0.3
+START = 15 //Until there are MIN_ERRORS errors: the original parameters (width = window, sigma 0.01)
 
 var os = 0
 var array<float> prices = array.new<float>()
@@ -103,9 +103,13 @@ if not na(src)
         prices.shift()
     int sz = prices.size()
 
-    //Pair with the lowest error up to the previous bar
+    //Pair with the lowest error up to the previous bar. Ties (short widths predict the same with any sigma): the last one,
+    //which is the smoothest
     if auto and errCount >= MIN_ERRORS
-        best := errSum.indexof(errSum.min())
+        float limit = errSum.min() * 1.000001
+        for [i, e] in errSum
+            if e <= limit
+                best := i
 
     if sz >= window
         array<float> est = wOut.mult(prices.slice(sz - window, sz).copy())
