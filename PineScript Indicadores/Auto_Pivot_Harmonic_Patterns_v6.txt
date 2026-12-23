@@ -3,11 +3,12 @@
 // Auto pivot: every pivot length (2, 3, 4 ... max) runs its own zigzag and all of them are scanned on every bar.
 // Of all the patterns completed on the same bar X (any length), only the one with the highest profit factor is drawn.
 // PF = (HR * average gain) / ((1 - HR) * average loss), from the closed patterns of the same pivot length up to bar X.
+// Trend filter (optional): bullish patterns only with the close above the ALMA, bearish ones only below it.
 // X, A, B and C are searched over every valid combination of the last 20 pivots of each length (not only consecutive ones).
 // Drawn patterns stay until price reaches their stop loss or newer ones exceed 'Max patterns on chart'.
 // Hit = the CD target is reached before the stop loss, entering at the close of the bar that completes the pattern.
 //@version=6
-indicator('Auto Pivot Harmonic Patterns v5', shorttitle='AP-HP v5', overlay=true, max_bars_back=500, max_lines_count=500, max_labels_count=500, max_polylines_count=100)
+indicator('Auto Pivot Harmonic Patterns v6', shorttitle='AP-HP v6', overlay=true, max_bars_back=500, max_lines_count=500, max_labels_count=500, max_polylines_count=100)
 
 // ═════════════════════════════ INPUTS ═════════════════════════════
 G_SRC = 'Source'
@@ -34,6 +35,11 @@ showFib = input.bool(true, 'Show CD Fibonacci retracement', group=G_SC)
 showZigzag = input.bool(false, 'Show zigzag of the last pattern length', group=G_SC)
 bullishColor = input.color(color.green, 'Bullish', group=G_SC)
 bearishColor = input.color(color.red, 'Bearish', group=G_SC)
+
+G_TF = 'Trend filter'
+useAlma = input.bool(true, 'Only patterns in favor of the ALMA', group=G_TF, tooltip='Bullish patterns only if the bar that completes them closes above the ALMA, bearish ones only if it closes below.')
+almaLen = input.int(300, 'ALMA length', minval=2, maxval=500, group=G_TF)
+showAlma = input.bool(true, 'Show ALMA', group=G_TF)
 
 G_P1 = 'Classic patterns'
 gartleyOn = input.bool(true, 'Gartley', group=G_P1)
@@ -391,6 +397,7 @@ f_checkSL() =>
 // ═════════════════════════════ BAR BY BAR SCAN ═════════════════════════════
 float hs = useAlternativeSource ? source : high
 float ls = useAlternativeSource ? source : low
+float almaLine = ta.alma(close, almaLen, 0.85, 6)
 bool inWindow = bar_index > last_bar_index - scanBars and bar_index >= maxLen
 bool newSignal = false
 string alertMsg = ''
@@ -436,7 +443,8 @@ if inWindow and (not useAsOf or time <= asOf)
         ZZ z = zzs.get(p.len - 2)
         float pf = f_pf(z.gain, z.loss, z.closed)
         float rr = f_rr(p)
-        if f_better(pf, rr, bestPF, bestRR) and not usedAll.contains(f_key(p))
+        bool inTrend = not useAlma or (p.bull ? close > almaLine : close < almaLine)
+        if inTrend and f_better(pf, rr, bestPF, bestRR) and not usedAll.contains(f_key(p))
             best := p
             bestPF := pf
             bestRR := rr
@@ -474,6 +482,7 @@ if showZigzag and barstate.islast and lastLen > 0
     zzLine := polyline.new(pts, line_color=color.new(color.gray, 30))
 
 // ═════════════════════════════ DATA WINDOW & ALERTS ═════════════════════════════
+plot(showAlma ? almaLine : na, 'ALMA', color=color.orange)
 plot(lastLen > 0 ? lastLen : na, 'Pivot length of the last pattern', display=display.data_window)
 plot(lastPF, 'PF of the last pattern', display=display.data_window)
 plot(f_hit(shownWins, shownClosed), 'Real hit % of drawn patterns', display=display.data_window)
