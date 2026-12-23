@@ -2,29 +2,32 @@
 // Based on 'Machine Learning Moving Average' (Gaussian process regression, RBF kernel).
 // Auto mode: kernel width and sigma are the pair with the lowest past prediction error. Every bar uses only errors
 // known at the previous bar, so past values are never recalculated.
-indicator("Machine Learning Moving Average Auto v4", "ML MA Auto v4", overlay = true, max_bars_back = 500)
+indicator("Machine Learning Moving Average Auto", "ML MA Auto", overlay = true, max_bars_back = 500)
 //---------------------------------------------------------------------------------------------------------------------}
 //Settings
 //---------------------------------------------------------------------------------------------------------------------{
-window = input.int(200, 'Window', minval = 10, maxval = 300)
+window = input.int(100, 'Window', minval = 10, maxval = 300)
 forecast = input.int(0, 'Forecast', minval = 0)
 src = input.source(close, 'Source')
 
 G_A = 'Automatic parameters'
 auto = input.bool(true, 'Automatic width, sigma and bands', group = G_A, tooltip = 'Off: original calculation (kernel width = window, manual sigma and multiplicative factor).')
 minWidth = input.int(10, 'Min kernel width (bars)', minval = 2, group = G_A, tooltip = 'Higher: smoother average with fewer turns. Lower: closer to price.')
-horizon = input.int(160, 'Prediction horizon for the error (bars)', minval = 1, maxval = 400, group = G_A, tooltip = 'Long (160): slower average, fewer false color changes. Short (5): average closer to price.')
-bandPct = input.float(90, 'Closes inside the bands %', minval = 50, maxval = 100, group = G_A, tooltip = 'Band width = this percentile of the distance between source and average over the last Window bars.')
+horizon = input.int(5, 'Prediction horizon for the error (bars)', minval = 1, maxval = 50, group = G_A)
+
+G_B = 'Bands (automatic on)'
+B_PCT = 'Percentile (current)'
+B_ATR = 'ATR x multiplier'
+B_SD = 'Price deviation x multiplier'
+B_PATR = 'Percentile in ATRs'
+bandType = input.string(B_PCT, 'Band Type', options = [B_PCT, B_ATR, B_SD, B_PATR], group = G_B, tooltip = 'Percentile: distance between source and average not exceeded by the chosen % of the last Window bars. Percentile in ATRs: the same with each distance divided by the ATR of its bar, times the current ATR.')
+bandPct = input.float(90, 'Percentile: closes inside the bands %', minval = 50, maxval = 100, group = G_B)
+atrMult = input.float(1.1, 'ATR (14) multiplier', minval = 0, step = 0.1, group = G_B)
+sdMult = input.float(0.6, 'Price deviation multiplier', minval = 0, step = 0.1, group = G_B, tooltip = 'Standard deviation of the source over the last Window bars.')
 
 G_M = 'Manual parameters (automatic off)'
 sigma = input.float(0.01, 'Sigma', step = 0.1, minval = 0.001, group = G_M)
 mult = input.float(2, 'Multiplicative Factor', minval = 0, group = G_M)
-
-G_F = 'Entry filter'
-useFilter = input.bool(true, 'Filter entries with the ALMA', group = G_F, tooltip = 'Longs only with the close above the ALMA, shorts only with the close below it. It filters entries only: an open trade ends when the average changes color.')
-almaLen = input.int(300, 'ALMA length', minval = 2, maxval = 500, group = G_F)
-showAlma = input.bool(true, 'Show ALMA', group = G_F)
-almaCss = input.color(color.orange, 'ALMA color', group = G_F)
 
 //Style
 upCss = input.color(color.new(#5b9cf6, 50), 'Upper Extremity', group = 'Style')
@@ -62,12 +65,6 @@ kernel_inv(float l, float s) =>
         km.set(i, i, 1 / (s * s) + 1)
     km.inv().mult(1 / (s * s))
 
-//Trend state: 1 bullish, -1 bearish (0 until the first signal)
-trend(float ma, float band) =>
-    var int s = 0
-    s := close > ma + band and ma > ma[1] ? 1 : close < ma - band and ma < ma[1] ? -1 : s
-    s
-
 //---------------------------------------------------------------------------------------------------------------------}
 //Kernel Setup
 //---------------------------------------------------------------------------------------------------------------------{
@@ -80,9 +77,9 @@ var array<float> errSum = array.new<float>()
 
 if barstate.isfirst
     if auto
-        for a in array.from(0.1, 0.25, 0.5, 1.0, 2.0)
+        for a in array.from(0.1, 0.25, 0.5, 1.0)
             float l = math.max(minWidth, a * window)
-            for s in array.from(0.01, 0.1, 0.3, 1.0, 3.0)
+            for s in array.from(0.01, 0.1, 0.3, 1.0)
                 matrix<float> kInv = kernel_inv(l, s)
                 wOut.add_row(widths.size(), weights(kInv, l, forecast))
                 wPred.add_row(widths.size(), weights(kInv, l, horizon))
@@ -98,8 +95,9 @@ if barstate.isfirst
 //Moving Average
 //---------------------------------------------------------------------------------------------------------------------{
 MIN_ERRORS = 100
-START = 15 //Until there are MIN_ERRORS errors: the original parameters (width = window, sigma 0.01)
+START = 6 //Until there are MIN_ERRORS errors: width 0.25 * window, sigma 0.3
 
+var os = 0
 var array<float> prices = array.new<float>()
 var int errCount = 0
 var int best = auto ? START : 0
@@ -114,13 +112,9 @@ if not na(src)
         prices.shift()
     int sz = prices.size()
 
-    //Pair with the lowest error up to the previous bar. Ties (short widths predict the same with any sigma): the last one,
-    //which is the smoothest
+    //Pair with the lowest error up to the previous bar
     if auto and errCount >= MIN_ERRORS
-        float limit = errSum.min() * 1.000001
-        for [i, e] in errSum
-            if e <= limit
-                best := i
+        best := errSum.indexof(errSum.min())
 
     if sz >= window
         array<float> est = wOut.mult(prices.slice(sz - window, sz).copy())
@@ -134,29 +128,31 @@ if not na(src)
         errCount += 1
 
 float dist = math.abs(src - out)
-float bandAuto = ta.percentile_linear_interpolation(dist, window, bandPct)
+float bandPercentile = ta.percentile_linear_interpolation(dist, window, bandPct)
+float bandPctAtr = ta.percentile_linear_interpolation(atr > 0 ? dist / atr : na, window, bandPct) * atr
+float bandSd = ta.stdev(src, window) * sdMult
+float bandAuto = switch bandType
+    B_ATR => atr * atrMult
+    B_SD => bandSd
+    B_PATR => bandPctAtr
+    => bandPercentile
 float bandManual = ta.sma(dist, window) * mult
 float band = auto ? bandAuto : bandManual
 upper = out + band
 lower = out - band
 
-int os = trend(out, band)
-
-//Trade: 1 long, -1 short, 0 none. It opens when the average color and the ALMA agree and ends when the color changes
-float almaLine = ta.alma(close, almaLen, 0.85, 6)
-bool longOk = not useFilter or close > almaLine
-bool shortOk = not useFilter or close < almaLine
-var int pos = 0
-pos := os == 1 and (pos == 1 or longOk) ? 1 : os == -1 and (pos == -1 or shortOk) ? -1 : 0
+os := close > upper and out > out[1] ? 1 : close < lower and out < out[1] ? 0 : os
 
 //---------------------------------------------------------------------------------------------------------------------}
 //Plot
 //---------------------------------------------------------------------------------------------------------------------{
 plot_out = plot(out, 'End Point GPR', color = os == 1 ? bullCss : bearCss)
 
-plotshape(pos == 1 and pos[1] != 1, 'Long', shape.triangleup, location.belowbar, bullCss, size = size.small, text = 'L', textcolor = bullCss)
-plotshape(pos == -1 and pos[1] != -1, 'Short', shape.triangledown, location.abovebar, bearCss, size = size.small, text = 'S', textcolor = bearCss)
-plotshape(pos == 0 and nz(pos[1]) != 0, 'Exit', shape.xcross, location.abovebar, color.gray, size = size.tiny)
+plot(os != os[1] ? out : na
+  , 'Circle'
+  , os == 1 ? bullCss : bearCss
+  , 3
+  , plot.style_circles)
 
 plot_upper = plot(upper, 'Upper', color = na)
 plot_lower = plot(lower, 'Lower', color = na)
@@ -164,9 +160,7 @@ plot_lower = plot(lower, 'Lower', color = na)
 fill(plot_upper, plot_out, upper, out, upCss, color.new(chart.bg_color, 100))
 fill(plot_out, plot_lower, out, lower, color.new(chart.bg_color, 100), dnCss)
 
-plot(showAlma ? almaLine : na, 'ALMA', color = almaCss)
-
-plot(pos, 'Trade (1 long, -1 short, 0 none)', display = display.data_window)
+plot(band, 'Band width (one side)', display = display.data_window)
 plot(widths.get(best), 'Kernel width in use (bars)', display = display.data_window)
 plot(sigmas.get(best), 'Sigma in use', display = display.data_window)
 
