@@ -1,0 +1,150 @@
+//@version=6
+// Based on 'Machine Learning Moving Average' (Gaussian process regression, RBF kernel).
+// Auto mode: kernel width and sigma are the pair with the lowest past prediction error. Every bar uses only errors
+// known at the previous bar, so past values are never recalculated.
+indicator("Machine Learning Moving Average Auto", "ML MA Auto", overlay = true, max_bars_back = 500)
+//---------------------------------------------------------------------------------------------------------------------}
+//Settings
+//---------------------------------------------------------------------------------------------------------------------{
+window = input.int(100, 'Window', minval = 10, maxval = 300)
+forecast = input.int(0, 'Forecast', minval = 0)
+src = input.source(close, 'Source')
+
+G_A = 'Automatic parameters'
+auto = input.bool(true, 'Automatic width, sigma and bands', group = G_A, tooltip = 'Off: original calculation (kernel width = window, manual sigma and multiplicative factor).')
+minWidth = input.int(10, 'Min kernel width (bars)', minval = 2, group = G_A, tooltip = 'Higher: smoother average with fewer turns. Lower: closer to price.')
+horizon = input.int(5, 'Prediction horizon for the error (bars)', minval = 1, maxval = 50, group = G_A)
+bandPct = input.float(90, 'Closes inside the bands %', minval = 50, maxval = 100, group = G_A, tooltip = 'Band width = this percentile of the distance between source and average over the last Window bars.')
+
+G_M = 'Manual parameters (automatic off)'
+sigma = input.float(0.01, 'Sigma', step = 0.1, minval = 0.001, group = G_M)
+mult = input.float(2, 'Multiplicative Factor', minval = 0, group = G_M)
+
+//Style
+upCss = input.color(color.new(#5b9cf6, 50), 'Upper Extremity', group = 'Style')
+dnCss = input.color(color.new(#e91e63, 50), 'Lower Extremity', group = 'Style')
+
+bullCss = input.color(#3179f5, 'Moving Average', inline = 'ma', group = 'Style')
+bearCss = input.color(#e91e63, '', inline = 'ma', group = 'Style')
+
+//---------------------------------------------------------------------------------------------------------------------}
+//Functions
+//---------------------------------------------------------------------------------------------------------------------{
+rbf(float d, float l) => math.exp(-math.pow(d, 2) / (2.0 * math.pow(l, 2)))
+
+//Weights of each price of the window (oldest first) for the estimate 'ahead' bars after the last one
+weights(matrix<float> kInv, float l, int ahead) =>
+    array<float> k = array.new<float>()
+    for i = 0 to window - 1
+        k.push(rbf(window - 1 + ahead - i, l))
+    array<float> w = kInv.mult(k)
+    //The model works on source - mean: what the weights lack to add up to 1 goes to the mean
+    float rest = (1 - w.sum()) / window
+    for [i, v] in w
+        w.set(i, v + rest)
+    w
+
+//Inverse of kernel matrix + sigma^2 * identity. Computed divided by sigma^2: otherwise its determinant is so small that
+//Pine takes it as zero
+kernel_inv(float l, float s) =>
+    array<float> full = array.new<float>()
+    for i = 0 to 2 * window - 2
+        full.push(rbf(i - window + 1, l) / (s * s))
+    matrix<float> km = matrix.new<float>()
+    for i = 0 to window - 1
+        km.add_row(i, full.slice(window - 1 - i, 2 * window - 1 - i).copy())
+        km.set(i, i, 1 / (s * s) + 1)
+    km.inv().mult(1 / (s * s))
+
+//---------------------------------------------------------------------------------------------------------------------}
+//Kernel Setup
+//---------------------------------------------------------------------------------------------------------------------{
+//One row per candidate: weights of the plotted estimate and of the prediction used to measure the error
+var matrix<float> wOut = matrix.new<float>()
+var matrix<float> wPred = matrix.new<float>()
+var array<float> widths = array.new<float>()
+var array<float> sigmas = array.new<float>()
+var array<float> errSum = array.new<float>()
+
+if barstate.isfirst
+    if auto
+        for a in array.from(0.1, 0.25, 0.5, 1.0)
+            float l = math.max(minWidth, a * window)
+            for s in array.from(0.01, 0.1, 0.3, 1.0)
+                matrix<float> kInv = kernel_inv(l, s)
+                wOut.add_row(widths.size(), weights(kInv, l, forecast))
+                wPred.add_row(widths.size(), weights(kInv, l, horizon))
+                widths.push(l)
+                sigmas.push(s)
+                errSum.push(0.0)
+    else
+        wOut.add_row(0, weights(kernel_inv(window, sigma), window, forecast))
+        widths.push(window)
+        sigmas.push(sigma)
+
+//---------------------------------------------------------------------------------------------------------------------}
+//Moving Average
+//---------------------------------------------------------------------------------------------------------------------{
+MIN_ERRORS = 100
+START = 6 //Until there are MIN_ERRORS errors: width 0.25 * window, sigma 0.3
+
+var os = 0
+var array<float> prices = array.new<float>()
+var int errCount = 0
+var int best = auto ? START : 0
+
+float atr = ta.atr(14)
+float atrPast = atr[horizon]
+float out = na
+
+if not na(src)
+    prices.push(src)
+    if prices.size() > window + horizon
+        prices.shift()
+    int sz = prices.size()
+
+    //Pair with the lowest error up to the previous bar
+    if auto and errCount >= MIN_ERRORS
+        best := errSum.indexof(errSum.min())
+
+    if sz >= window
+        array<float> est = wOut.mult(prices.slice(sz - window, sz).copy())
+        out := est.get(best)
+
+    //Error of the prediction made 'horizon' bars ago by each candidate, in ATRs of that bar
+    if auto and sz == window + horizon and atrPast > 0
+        array<float> pred = wPred.mult(prices.slice(0, window).copy())
+        for [i, p] in pred
+            errSum.set(i, errSum.get(i) + math.pow((p - src) / atrPast, 2))
+        errCount += 1
+
+float dist = math.abs(src - out)
+float bandAuto = ta.percentile_linear_interpolation(dist, window, bandPct)
+float bandManual = ta.sma(dist, window) * mult
+float band = auto ? bandAuto : bandManual
+upper = out + band
+lower = out - band
+
+os := close > upper and out > out[1] ? 1 : close < lower and out < out[1] ? 0 : os
+
+//---------------------------------------------------------------------------------------------------------------------}
+//Plot
+//---------------------------------------------------------------------------------------------------------------------{
+plot_out = plot(out, 'End Point GPR', color = os == 1 ? bullCss : bearCss)
+
+plot(os != os[1] ? out : na
+  , 'Circle'
+  , os == 1 ? bullCss : bearCss
+  , 3
+  , plot.style_circles)
+
+plot_upper = plot(upper, 'Upper', color = na)
+plot_lower = plot(lower, 'Lower', color = na)
+
+fill(plot_upper, plot_out, upper, out, upCss, color.new(chart.bg_color, 100))
+fill(plot_out, plot_lower, out, lower, color.new(chart.bg_color, 100), dnCss)
+
+plot(widths.get(best), 'Kernel width in use (bars)', display = display.data_window)
+plot(sigmas.get(best), 'Sigma in use', display = display.data_window)
+
+//---------------------------------------------------------------------------------------------------------------------}
